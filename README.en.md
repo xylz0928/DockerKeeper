@@ -35,7 +35,7 @@ Four complaints from exactly that audience:
 
 DockerKeeper collapses all four into **one pipeline and one panel**: every host in one place, ship only what changed, integrity reconciled against recorded fingerprints, three-color run status, start/finish log pairing that exposes killed runs, and notifications straight to your phone.
 
-## ✨ Main features (organized around what you care about)
+## ✨ Main features
 
 **Transfers that stay boring** — `source → incremental pull into a local mirror → pack → ship only changed tasks`. Every successful ship records `{signature, filename, byte-size}` and the remote is reconciled by byte-size before skipping, so truncated or corrupted files are re-shipped next run; retention really deletes by age while **the newest file per directory is never touched**.
 
