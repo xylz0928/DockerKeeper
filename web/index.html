@@ -1,0 +1,525 @@
+<!doctype html>
+<html lang="zh" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DockerKeeper</title>
+<link rel="icon" href="/static/logo.svg">
+<script>
+  // 早于渲染应用语言/主题，避免闪变（localStorage: dk_lang / dk_theme）
+  (function () {
+    try {
+      var lang = localStorage.getItem('dk_lang') || 'auto';
+      var theme = localStorage.getItem('dk_theme') || 'auto';
+      var resolved = theme === 'auto'
+        ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+        : theme;
+      document.documentElement.dataset.theme = resolved;
+      document.documentElement.lang = (lang === 'auto'
+        ? ((navigator.language || '').toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en') : lang);
+    } catch (e) {}
+  })();
+</script>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<header class="topbar glass">
+  <a class="brand" href="https://github.com/xylz0928/DockerKeeper" target="_blank" rel="noopener" title="GitHub">
+    <div class="logo" aria-hidden="true"><img src="/static/logo.svg" alt=""></div>
+    <div class="brand-text">
+      <div class="brand-name">DockerKeeper</div>
+      <div class="brand-sub"><span data-i18n="app.subtitle">Docker 备份面板</span> <span class="brand-ver" id="brandVer"></span></div>
+    </div>
+  </a>
+
+  <nav class="tabs" id="tabs">
+    <button class="tab active" data-view="nodes" data-i18n="nav.source">备份源</button>
+    <button class="tab" data-view="browse" data-i18n="nav.containers">容器</button>
+    <button class="tab" data-view="dest" data-i18n="nav.dest">备份目的地</button>
+    <button class="tab" data-view="plan"><span data-i18n="nav.plan">计划</span></button>
+    <button class="tab" data-view="notify"><span data-i18n="nav.notify">通知</span></button>
+    <button class="tab" data-view="log"><span data-i18n="nav.log">日志</span></button>
+  </nav>
+
+  <div class="controls">
+    <button type="button" class="iconbtn" id="langBtn" title="语言">&#127760;</button>
+    <button type="button" class="iconbtn" id="themeBtn" title="主题"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="6.6" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8 1.4A6.6 6.6 0 0 0 8 14.6Z" fill="currentColor"/></svg></button>
+  </div>
+</header>
+
+<main>
+  <!-- ============ 节点视图 ============ -->
+  <section id="view-nodes" class="view">
+    <div class="view-head">
+      <h2 data-i18n="nodes.title">节点管理</h2>
+      <button class="btn primary" id="addNodeBtn" data-i18n="nodes.add">添加节点</button>
+    </div>
+
+    <div id="nodeList" class="node-list"></div>
+
+    <div id="nodeForm" class="card form-card" hidden>
+      <div class="form-title" id="formTitle"></div>
+      <div class="type-pick">
+        <label class="type-opt">
+          <input type="radio" name="ntype" value="ssh" checked>
+          <div class="type-box"><b data-i18n="type.ssh">SSH 宿主机</b><p data-i18n="type.ssh.desc"></p></div>
+        </label>
+        <label class="type-opt">
+          <input type="radio" name="ntype" value="socket">
+          <div class="type-box"><b data-i18n="type.socket">本机 Docker Socket</b><p data-i18n="type.socket.desc"></p></div>
+        </label>
+        <label class="type-opt">
+          <input type="radio" name="ntype" value="portainer">
+          <div class="type-box"><b data-i18n="type.portainer">Portainer API</b><p data-i18n="type.portainer.desc"></p></div>
+        </label>
+      </div>
+
+      <div class="form-grid">
+        <label class="field"><span data-i18n="form.name">名称</span>
+          <input id="f_name" data-i18n-ph="form.name.ph" autocomplete="off"></label>
+
+        <div class="type-fields only-ssh">
+          <div class="form-grid">
+            <label class="field"><span data-i18n="form.host">主地址</span><input id="f_host" autocomplete="off"></label>
+            <label class="field"><span data-i18n="form.port">端口</span><input id="f_port" type="number" value="22"></label>
+            <label class="field"><span data-i18n="form.bhost">备用地址（可选）</span>
+              <input id="f_bhost" data-i18n-ph="form.bhost.ph" autocomplete="off"></label>
+            <label class="field"><span data-i18n="form.bport">备用端口</span><input id="f_bport" type="number" placeholder="22"></label>
+            <label class="field"><span data-i18n="form.user">用户</span><input id="f_user" value="root" autocomplete="off"></label>
+            <label class="field"><span data-i18n="form.auth">认证方式</span>
+              <select id="f_auth">
+                <option value="key_path" data-i18n="auth.key_path">本机SSH密钥</option>
+                <option value="key_paste" data-i18n="auth.key_paste">粘贴私钥</option>
+                <option value="password" data-i18n="auth.password">密码</option>
+              </select></label>
+            <label class="field only-key_path"><span data-i18n="form.key_path">密钥文件路径</span>
+              <input id="f_keypath" data-i18n-ph="form.key_path.ph" autocomplete="off"></label>
+            <label class="field only-key_paste" hidden><span data-i18n="form.key_paste">私钥内容</span>
+              <textarea id="f_keypaste" rows="3" spellcheck="false"></textarea></label>
+            <label class="field only-password" hidden><span data-i18n="form.pw_keep">密码（留空保持不变）</span>
+              <input id="f_password" type="password" autocomplete="new-password"></label>
+            <label class="field"><span data-i18n="form.docker_cmd">Docker 命令</span>
+              <input id="f_dockercmd" data-i18n-ph="form.docker_cmd.ph" autocomplete="off"></label>
+          </div>
+        </div>
+
+        <div class="type-fields only-socket" hidden>
+          <div class="form-grid">
+            <label class="field"><span>socket path</span><input id="f_sockpath" value="/var/run/docker.sock" autocomplete="off"></label>
+          </div>
+        </div>
+
+        <div class="type-fields only-portainer" hidden>
+          <div class="form-grid">
+            <label class="field"><span data-i18n="form.api_url">API 地址</span>
+              <input id="f_apiurl" data-i18n-ph="form.api_url.ph" autocomplete="off"></label>
+            <label class="field"><span data-i18n="form.api_key">API Key（留空保持不变）</span>
+              <input id="f_apikey" type="password" autocomplete="new-password"></label>
+            <label class="check"><input type="checkbox" id="f_skiptables"><span data-i18n="form.skip_tls">跳过自签证书校验</span></label>
+          </div>
+        </div>
+      </div>
+
+      <div class="form-actions">
+        <button class="btn primary" id="saveNodeBtn" data-i18n="form.save">保存</button>
+        <button class="btn" id="cancelNodeBtn" data-i18n="form.cancel">取消</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 浏览视图 ============ -->
+  <section id="view-browse" class="view" hidden>
+    <div class="view-head"><h2 data-i18n="browse.title">浏览与选择</h2></div>
+
+    <div class="card controls-bar">
+      <div class="source-row">
+        <div class="chips" id="sourceChips"></div>
+        <div class="sel-summary" id="selSummary"></div>
+      </div>
+      <div class="collapsed-view" id="collapsedView"></div>
+      <div class="chips" id="endpointChips"></div>
+      <label class="check"><input type="checkbox" id="showStopped">
+        <span data-i18n="browse.stopped">显示已停止容器</span></label>
+      <div class="spacer"></div>
+      <span class="stats" id="browseStats"></span>
+      <button class="btn small" id="expandAllBtn" data-i18n="tree.expand_all">全部展开</button>
+      <button class="btn small" id="collapseAllBtn" data-i18n="tree.collapse_all">全部收起</button>
+      <div class="bar-actions">
+        <button class="btn small" id="refreshBtn" data-i18n="browse.refresh">刷新</button>
+        <button class="btn small primary" id="saveSelBtn" data-i18n="browse.save_selection">保存</button>
+      </div>
+    </div>
+
+    <div id="browseBody"></div>
+  </section>
+
+  <!-- ============ 日志视图 ============ -->
+  <section id="view-log" class="view" hidden>
+    <div class="view-head">
+      <h2 data-i18n="nav.log">日志</h2>
+      <div class="log-actions">
+        <label class="log-limit"><span data-i18n="log.limit">上限</span>
+          <input type="number" id="logLimit" min="100" max="50000" step="100">
+          <button class="btn small" id="logLimitSave" data-i18n="form.save">保存</button>
+        </label>
+        <button class="btn small danger" id="logClear" data-i18n="log.clear">清空日志</button>
+      </div>
+    </div>
+    <div class="card log-card">
+      <div class="log-toolbar">
+        <select id="logLevel">
+          <option value="" data-i18n="log.all">全部级别</option>
+          <option value="info">info</option>
+          <option value="warn">warn</option>
+          <option value="error">error</option>
+        </select>
+        <select id="logModule">
+          <option value="" data-i18n="log.allm">全部模块</option>
+          <option value="备份" data-i18n="log.m.backup">备份</option>
+          <option value="计划" data-i18n="log.m.plan">计划</option>
+          <option value="目的地" data-i18n="log.m.dest">目的地</option>
+          <option value="系统" data-i18n="log.m.sys">系统</option>
+        </select>
+        <input type="date" id="logFrom" title="起始日期">
+        <input type="date" id="logTo" title="结束日期">
+        <input type="search" id="logQ" data-i18n-ph="log.q" placeholder="关键词…">
+        <button class="btn small primary" id="logQuery" data-i18n="log.query">查询</button>
+        <button class="btn small" id="logRefresh" data-i18n="fs.refresh">刷新</button>
+      </div>
+      <div id="logList" class="log-list"></div>
+      <div class="log-pager">
+        <button class="btn small" id="logPrev">&#8249;</button>
+        <span id="logPageInfo" class="hint"></span>
+        <button class="btn small" id="logNext">&#8250;</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 通知视图（与目的地同款 UI 语汇：type-pick 选择卡 + dest-cols 双列） ============ -->
+  <section id="view-notify" class="view" hidden>
+    <div class="view-head"><h2 data-i18n="nav.notify">通知</h2></div>
+    <div class="card form-card">
+      <!-- 通道：与目的地“类型四选”同款选择卡 -->
+      <div class="type-pick">
+        <label class="type-opt">
+          <input type="radio" name="nchannel" value="none" checked>
+          <div class="type-box"><b data-i18n="notify.c.none">不启用</b><p data-i18n="notify.desc.none"></p></div>
+        </label>
+        <label class="type-opt">
+          <input type="radio" name="nchannel" value="email">
+          <div class="type-box"><b data-i18n="notify.c.email">邮件</b><p data-i18n="notify.desc.email"></p></div>
+        </label>
+        <label class="type-opt">
+          <input type="radio" name="nchannel" value="dingtalk">
+          <div class="type-box"><b data-i18n="notify.c.dingtalk">钉钉</b><p data-i18n="notify.desc.dingtalk"></p></div>
+        </label>
+      </div>
+
+      <div class="env-badge" id="chEnv" hidden></div>
+
+      <div class="dest-cols">
+        <!-- 第一列：通道设置 -->
+        <div class="dest-col">
+          <div class="dest-col-title" data-i18n="notify.col.channel">通道设置</div>
+          <div class="form-grid">
+            <div class="type-fields" id="emailFields" hidden>
+              <label class="field"><span data-i18n="notify.host">SMTP主机</span><input id="n_host" autocomplete="off"></label>
+              <label class="field"><span data-i18n="notify.port">端口</span><input id="n_port" type="number" placeholder="465"></label>
+              <label class="field"><span data-i18n="notify.user">用户</span><input id="n_user" autocomplete="off"></label>
+              <label class="field"><span data-i18n="notify.pass">密码</span><input id="n_password" type="password" autocomplete="new-password"></label>
+              <label class="field"><span data-i18n="notify.from">发件人</span><input id="n_from" autocomplete="off"></label>
+              <label class="field"><span data-i18n="notify.to">收件人</span><input id="n_to" placeholder="多个用逗号分隔" autocomplete="off"></label>
+              <label class="check"><input type="checkbox" id="n_ssl" checked><span data-i18n="notify.ssl">SSL（465）</span></label>
+              <div class="env-badge" id="emailEnv" hidden data-i18n="notify.env_on">已由环境变量配置（系统内设置停用）</div>
+            </div>
+            <div class="type-fields" id="dingFields" hidden>
+              <label class="field"><span data-i18n="notify.webhook">Webhook 地址</span><input id="n_webhook" autocomplete="off"></label>
+              <label class="field"><span data-i18n="notify.secret">加签密钥（可选）</span><input id="n_secret" type="password" autocomplete="new-password"></label>
+              <div class="env-badge" id="dingEnv" hidden data-i18n="notify.env_on">已由环境变量配置（系统内设置停用）</div>
+            </div>
+            <div class="empty-hint" id="nChannelHint" data-i18n="notify.pick_channel">选择上方通道后在此配置</div>
+          </div>
+        </div>
+
+        <!-- 第二列：触发时机与操作 -->
+        <div class="dest-col">
+          <div class="dest-col-title" data-i18n="notify.col.trigger">触发时机</div>
+          <div class="type-pick compact">
+            <label class="type-opt">
+              <input type="radio" name="nmode" value="fail_only" checked>
+              <div class="type-box"><b data-i18n="notify.m.fail">仅失败时通知</b><p data-i18n="notify.desc.fail"></p></div>
+            </label>
+            <label class="type-opt">
+              <input type="radio" name="nmode" value="always">
+              <div class="type-box"><b data-i18n="notify.m.always">每次执行都通知</b><p data-i18n="notify.desc.always"></p></div>
+            </label>
+          </div>
+          <div class="empty-hint" data-i18n="notify.only_full">仅全量执行触发（范围测试不打扰）</div>
+          <div class="form-actions">
+            <button class="btn" id="notifyTest" data-i18n="notify.test">发送测试</button>
+            <button class="btn primary" id="notifySave" data-i18n="form.save">保存</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="empty-hint" data-i18n="notify.hint">二选一单通道；env 优先：配置了环境变量（NOTIFY_*）则系统内设置自动灰显</div>
+    </div>
+  </section>
+
+  <!-- ============ 备份目的地视图（单例：一个目标存储节点） ============ -->
+  <section id="view-plan" class="view" hidden>
+    <div class="view-head">
+      <h2 data-i18n="nav.plan">计划</h2>
+      <button class="btn primary" id="runBackupBtn" data-i18n="plan.run">立即备份</button>
+    </div>
+    <div class="card" id="scheduleCard">
+      <div class="dest-col-title" data-i18n="plan.schedule">计划调度</div>
+      <label class="check"><input type="checkbox" id="schEnabled">
+        <span data-i18n="plan.sch.enabled">启用计划任务</span></label>
+      <div class="sch-row">
+        <span data-i18n="plan.sch.freq">频率</span>
+        <select id="schPreset">
+          <option value="every15" data-i18n="plan.sch.p15">每15分钟</option>
+          <option value="every30" data-i18n="plan.sch.p30">每30分钟</option>
+          <option value="hourly" data-i18n="plan.sch.ph">每小时</option>
+          <option value="daily" selected data-i18n="plan.sch.pd">每天</option>
+          <option value="weekly" data-i18n="plan.sch.pw">每周</option>
+          <option value="monthly" data-i18n="plan.sch.pm">每月</option>
+        </select>
+        <span class="sch-time" id="schTimeWrap">
+          <input type="time" id="schTime" value="05:00" step="60">
+        </span>
+        <span class="sch-time" id="schWeekWrap" hidden>
+          <select id="schWeekday">
+            <option value="1" data-i18n="plan.sch.w1">周一</option>
+            <option value="2" data-i18n="plan.sch.w2">周二</option>
+            <option value="3" data-i18n="plan.sch.w3">周三</option>
+            <option value="4" data-i18n="plan.sch.w4">周四</option>
+            <option value="5" data-i18n="plan.sch.w5">周五</option>
+            <option value="6" data-i18n="plan.sch.w6">周六</option>
+            <option value="0" data-i18n="plan.sch.w0">周日</option>
+          </select>
+        </span>
+        <span class="sch-time" id="schDomWrap" hidden>
+          <span data-i18n="plan.sch.dom">每月</span>
+          <input type="number" id="schDom" min="1" max="31" value="1" class="ret-input">
+          <span data-i18n="plan.sch.day">日</span>
+        </span>
+        <button class="btn small primary" id="schSave" data-i18n="form.save">保存</button>
+        <span class="hint" id="schNext"></span>
+      </div>
+      <div class="sch-cron">crond: <code id="schCron">0 5 * * *</code></div>
+      <div class="sch-divider"></div>
+      <div class="sch-row">
+        <span data-i18n="plan.ret.label">保留时间</span>
+        <input type="number" id="retDays" min="0" max="3650" class="ret-input" placeholder="90">
+        <span data-i18n="plan.ret.unit">天</span>
+        <button class="btn small" id="retSave" data-i18n="form.save">保存</button>
+        <span class="hint" id="retHint"></span>
+      </div>
+      <div class="empty-hint" data-i18n="plan.sch.hint">频率范围每15分钟～每月；执行按 crond 表达式；保留默认90天，0 = 关闭过期清理</div>
+    </div>
+    <div class="card" id="lastRunCard"></div>
+    <div class="card">
+      <div class="empty-hint" data-i18n="plan.plane_hint">ssh 源走 rsync 增量 → mirror；portainer/socket 源走 tar 全量 → archive</div>
+    </div>
+  </section>
+
+  <section id="view-dest" class="view" hidden>
+    <div class="view-head">
+      <h2 data-i18n="nav.dest">备份目的地</h2>
+      <div id="destStatus" class="dest-status"></div>
+    </div>
+
+    <div id="destForm" class="card form-card">
+      <div class="type-pick">
+        <label class="type-opt">
+          <input type="radio" name="dtype" value="local_path" checked>
+          <div class="type-box"><b data-i18n="dest.type.local_path">本地路径</b><p data-i18n="dest.desc.local_path"></p></div>
+        </label>
+        <label class="type-opt">
+          <input type="radio" name="dtype" value="local_mount">
+          <div class="type-box"><b data-i18n="dest.type.local_mount">远程存储</b><p data-i18n="dest.desc.local_mount"></p></div>
+        </label>
+        <label class="type-opt">
+          <input type="radio" name="dtype" value="ssh">
+          <div class="type-box"><b data-i18n="dest.type.ssh">纯 SSH</b><p data-i18n="dest.desc.ssh"></p></div>
+        </label>
+        <label class="type-opt">
+          <input type="radio" name="dtype" value="rsync">
+          <div class="type-box"><b data-i18n="dest.type.rsync">rsync</b><p data-i18n="dest.desc.rsync"></p></div>
+        </label>
+      </div>
+
+      <div class="dest-cols" id="destCols">
+        <!-- 第一列：连接信息 -->
+        <div class="dest-col">
+          <div class="dest-col-title" data-i18n="dest.col.conn">连接</div>
+          <div class="form-grid">
+            <label class="field"><span data-i18n="dest.name">名称</span><input id="d_name" autocomplete="off"></label>
+
+            <div class="type-fields only-local_mount" hidden>
+              <label class="field"><span data-i18n="dest.fs">文件系统</span>
+                <select id="d_fs"><option value="cifs">CIFS / SMB</option><option value="nfs">NFS</option></select></label>
+              <label class="field"><span data-i18n="dest.remote">远程地址</span>
+                <input id="d_remote" placeholder="//192.168.1.200/share 或 192.168.1.200:/path" autocomplete="off"></label>
+              <div class="empty-hint" data-i18n="dest.mount_fixed">挂载于 /mnt/remote（固定），mirror/archive 填 share 内路径</div>
+            </div>
+
+            <div class="type-fields only-rsync" hidden>
+              <div class="type-pick compact rt-pick">
+                <label class="type-opt" data-i18n-title="dest.transport.rsync_ssh_tip">
+                  <input type="radio" name="rtransport" value="rsync_ssh" checked>
+                  <div class="type-box"><b data-i18n="dest.transport.rsync_ssh">rsync · SSH</b></div>
+                </label>
+                <label class="type-opt">
+                  <input type="radio" name="rtransport" value="daemon">
+                  <div class="type-box"><b data-i18n="dest.transport.daemon">rsync 服务</b></div>
+                </label>
+              </div>
+              <div class="rt-fields only-t-ssh">
+                <label class="field"><span data-i18n="form.host">主地址</span><input id="d_host" autocomplete="off"></label>
+                <label class="field"><span data-i18n="form.port">端口</span><input id="d_port" type="number" value="22"></label>
+                <label class="field"><span data-i18n="form.bhost">备用地址（可选）</span><input id="d_bhost" autocomplete="off"></label>
+                <label class="field"><span data-i18n="form.bport">备用端口</span><input id="d_bport" type="number" placeholder="22"></label>
+              </div>
+              <div class="rt-fields only-t-daemon" hidden>
+                <label class="field"><span data-i18n="form.host">主地址</span><input id="d_dhost" autocomplete="off"></label>
+                <label class="field"><span data-i18n="form.port">端口</span><input id="d_dport" type="number" placeholder="873"></label>
+                <label class="field"><span data-i18n="dest.module">共享模块</span><input id="d_dmodule" placeholder="backup" autocomplete="off"></label>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 第二列：认证与连接 -->
+        <div class="dest-col" id="destColAuth">
+          <div class="dest-col-title" data-i18n="dest.col.auth">认证与连接</div>
+          <div class="form-grid">
+            <div class="type-fields only-local_mount" hidden>
+              <label class="field only-cifs"><span data-i18n="dest.username">用户名</span><input id="d_username" autocomplete="off"></label>
+              <label class="field only-cifs"><span data-i18n="dest.password">密码（留空保持不变）</span><input id="d_password" type="password" autocomplete="new-password"></label>
+            </div>
+            <div class="type-fields only-rsync" hidden>
+              <div class="rt-fields only-t-ssh">
+                <label class="field"><span data-i18n="form.user">用户</span><input id="d_user" value="root" autocomplete="off"></label>
+                <label class="field"><span data-i18n="form.auth">认证方式</span>
+                  <select id="d_auth">
+                    <option value="key_path" data-i18n="auth.key_path">本机SSH密钥</option>
+                    <option value="key_paste" data-i18n="auth.key_paste">粘贴私钥</option>
+                    <option value="password" data-i18n="auth.password">密码</option>
+                  </select></label>
+                <label class="field only-key_path"><span data-i18n="form.key_path">密钥文件路径</span>
+                  <input id="d_keypath" data-i18n-ph="form.key_path.ph" autocomplete="off"></label>
+                <label class="field only-key_paste" hidden><span data-i18n="form.key_paste">私钥内容</span>
+                  <textarea id="d_keypaste" rows="3" spellcheck="false"></textarea></label>
+                <label class="field only-password" hidden><span data-i18n="dest.password">密码（留空保持不变）</span>
+                  <input id="d_password2" type="password" autocomplete="new-password"></label>
+              </div>
+              <div class="rt-fields only-t-daemon" hidden>
+                <label class="field"><span data-i18n="form.user">用户</span><input id="d_duser" value="root" autocomplete="off"></label>
+                <label class="field"><span data-i18n="dest.password">密码（留空保持不变）</span>
+                  <input id="d_dpw" type="password" autocomplete="new-password"></label>
+              </div>
+            </div>
+          </div>
+          <div class="form-actions">
+            <button class="btn" id="d_connect" data-i18n="dest.connect">建立连接</button>
+          </div>
+        </div>
+
+        <!-- 第三列：备份路径（连接建立后可浏览，始终可手填） -->
+        <div class="dest-col" id="destColPaths">
+          <div class="dest-col-title" data-i18n="dest.col.paths">备份路径</div>
+          <div class="form-grid">
+            <label class="field">
+              <div class="input-with-btn">
+                <input id="d_archive" placeholder="/backup/archive" autocomplete="off">
+                <button type="button" class="btn small fs-browse" data-target="d_archive" data-i18n="fs.browse">浏览</button>
+              </div></label>
+          </div>
+          <div class="empty-hint" data-i18n="dest.flow_hint">先增量从备份源拉取到 /opt/mirror，再打包至上方目标存档位置</div>
+        </div>
+      </div>
+
+      <div class="form-actions">
+        <button class="btn" id="probeDestBtn" data-i18n="dest.probe">测试连接</button>
+        <button class="btn primary" id="saveDestBtn" data-i18n="form.save">保存</button>
+        <button class="btn danger" id="clearDestBtn" data-i18n="dest.clear">清除配置</button>
+      </div>
+      <div id="probeResult" class="probe-result" hidden></div>
+    </div>
+  </section>
+</main>
+
+<div id="statusPop" class="status-pop glass" hidden></div>
+<button type="button" id="toTopBtn" class="to-top" hidden>&#8593;</button>
+<div id="yamlModal" class="modal-mask" hidden>
+  <div class="modal-card glass">
+    <div class="modal-head"><span id="yamlTitle">—</span>
+      <button type="button" class="btn small" id="yamlClose" data-i18n="common.close">关闭</button></div>
+    <pre id="yamlBody"></pre>
+  </div>
+</div>
+<div id="confirmModal" class="modal-mask" hidden>
+  <div class="modal-card glass confirm-card">
+    <div class="modal-head"><span id="confirmTitle"></span></div>
+    <div class="confirm-body">
+      <p id="confirmMsg"></p>
+      <p id="confirmDetail" class="confirm-detail"></p>
+    </div>
+    <div class="confirm-actions">
+      <button class="btn" id="confirmNo" data-i18n="form.cancel">取消</button>
+      <button class="btn primary" id="confirmYes" data-i18n="func.yes">坚持勾选</button>
+    </div>
+  </div>
+</div>
+<div id="fsModal" class="modal-mask" hidden>
+  <div class="modal-card glass fs-card">
+    <div class="modal-head">
+      <span id="fsPath" class="fs-path">/</span>
+      <span class="fs-actions">
+        <button class="btn small" id="fsUp" data-i18n="fs.up">上级</button>
+        <button class="btn small" id="fsRefresh" data-i18n="fs.refresh">刷新</button>
+        <button class="btn small" id="fsNew" data-i18n="fs.newfolder">新建文件夹</button>
+        <button class="btn small primary" id="fsPick" data-i18n="fs.select">选择此路径</button>
+        <button class="btn small" id="fsClose" data-i18n="common.close">关闭</button>
+      </span>
+    </div>
+    <div id="fsBody" class="fs-body"></div>
+  </div>
+</div>
+<div id="histModal" class="modal-mask" hidden>
+  <div class="modal-card glass hist-card">
+    <div class="modal-head">
+      <span id="histTitle"></span>
+      <span class="fs-actions">
+        <button class="btn small" id="histClose" data-i18n="common.close">关闭</button>
+      </span>
+    </div>
+    <div id="histBody" class="hist-body"></div>
+  </div>
+</div>
+<div id="toast" class="toast" hidden></div>
+<script>
+  // 反 FOUC：在首次绘制前同步应用记忆 Tab —— 默认页不再"先渲染再跳转"
+  (function () {
+    var v = null;
+    try { v = localStorage.getItem("dk.view"); } catch (e) {}
+    var ok = v && /^[a-z_]+$/.test(v) && v !== "nodes"
+      && document.querySelector('#tabs .tab[data-view="' + v + '"]');
+    var target = ok ? v : "nodes";
+    window.__dkBoot = target;
+    if (target === "nodes") return;
+    Array.prototype.forEach.call(document.querySelectorAll("#tabs .tab"), function (b) {
+      b.classList.toggle("active", b.getAttribute("data-view") === target);
+    });
+    Array.prototype.forEach.call(document.querySelectorAll(".view"), function (s) {
+      s.hidden = s.id !== "view-" + target;
+    });
+  })();
+</script>
+<script src="/static/app.js"></script>
+</body>
+</html>

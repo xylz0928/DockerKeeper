@@ -1,0 +1,38 @@
+# 构建并发布镜像到 GHCR：每次推送主分支/打 v* 标签时触发，
+# 版本号取仓库根 VERSION 文件（与界面显示、部署脚本注入的 tag 同源）
+name: build-image
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read version
+        id: ver
+        run: echo "tag=$(cat VERSION)" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/dockerkeeper:latest
+            ghcr.io/${{ github.repository_owner }}/dockerkeeper:${{ steps.ver.outputs.tag }}

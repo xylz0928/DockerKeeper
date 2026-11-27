@@ -1,0 +1,35 @@
+{
+ "settings": {
+  "lang": "auto",
+  "theme": "auto"
+ },
+ "nodes": [
+  {
+   "type": "ssh",
+   "name": "NAS",
+   "ssh": {
+    "primary_host": "10.1.0.201",
+    "primary_port": "22201",
+    "user": "root",
+    "auth_type": "key_path",
+    "key_path": "/root/.ssh/id_rsa",
+    "docker_cmd": "/usr/local/bin/docker"
+   },
+   "id": "6ae322d0e994",
+   "health": {
+    "ok": true,
+    "checked_at": "2026-11-25T18:37:41+08:00",
+    "error": null,
+    "server": "docker 24.0.2 / API 1.43",
+    "duration_ms": 664
+   },
+   "active_path": "primary"
+  }
+ ],
+ "selections": {
+  "6ae322d0e994": {
+   "immich-immich-db": true,
+   "x": false
+  }
+ }
+}

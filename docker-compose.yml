@@ -1,0 +1,89 @@
+# ============================================================================
+# DockerKeeper 部署示例（image-only 形态）
+#
+# 定位：这是仓库内的【示例模板】（配合下方 docker compose up -d 即可启动）；镜像由本仓库 GitHub Actions
+#       构建并发布到 GHCR，使用方无需本地构建。个人环境的真实配置请维护在
+#       Portainer 栈文件中——后续升级脚本会读取你在 Portainer 上的当前文件
+#       原样透传，只更新镜像版本号，不会覆盖你的任何修改。
+#
+# 快速开始：
+#   1) docker pull ghcr.io/xylz0928/dockerkeeper:<版本>
+#   2) ./scripts/portainer-deploy.sh   （需要 PORTAINER_URL / PORTAINER_TOKEN）
+# ============================================================================
+services:
+  dockerkeeper:
+    # 云镜像：GHCR 由 Actions 自动发布；${DK_IMAGE_TAG} 为插值变量，
+    # 部署脚本每次从仓库 VERSION 文件注入 -> tag 变化即触发容器重建（同名 latest 不会）
+    image: ghcr.io/xylz0928/dockerkeeper:${DK_IMAGE_TAG}
+    container_name: dockerkeeper
+    restart: unless-stopped
+
+    # 不对外发布端口：推荐由反向代理（Nginx/Caddy 等）转发到本容器 8080；
+    # 需要临时直连调试时，取消注释下面两行，用 宿主IP:8099 访问
+    # ports:
+    #   - "8099:8080"
+    expose:
+      - "8080"
+
+    environment:
+      # 时区：影响文件名时间戳、计划任务与日志时间的显示
+      TZ: Asia/Shanghai
+
+      # ---- 通知（可选）：全部走环境变量，界面内设置为兜底；env 优先且字段灰显 ----
+      # 通道二选一（单通道）：不写 NOTIFY_CHANNEL 时按“有邮件参数=邮件”自动裁决，双设邮件优先
+      # NOTIFY_CHANNEL: email            # email | dingtalk
+      # NOTIFY_MODE: fail_only           # fail_only=仅失败通知（默认） | always=每轮全量都通知
+      # 邮件（SMTP）：
+      # NOTIFY_EMAIL_HOST: smtp.example.com
+      # NOTIFY_EMAIL_PORT: "465"
+      # NOTIFY_EMAIL_USER: bot@example.com
+      # NOTIFY_EMAIL_PASSWORD: <你的SMTP密码>
+      # NOTIFY_EMAIL_FROM: bot@example.com
+      # NOTIFY_EMAIL_TO: you@example.com        # 多个收件人用逗号分隔
+      # NOTIFY_EMAIL_SSL: "1"                   # 465 端口用 SSL；587 填 "0"
+      # 钉钉（群机器人，与邮件互斥单选）：
+      # NOTIFY_DINGTALK_WEBHOOK: https://oapi.dingtalk.com/robot/send?access_token=<token>
+      # NOTIFY_DINGTALK_SECRET: <加签密钥>       # 机器人安全设置为“加签”时必填；关键词方式可留空
+
+      # 应用主密钥（可选）：不填则首次启动自动生成 /data/.master.key，
+      # 用于加密存储各节点密码/密钥；备份该卷时请单独保管此文件，否则异地无法解密
+      # SECRET_KEY: <32字节 base64url 或 hex>
+
+    volumes:
+      # 配置与数据（单卷）：/data 存节点配置、加密凭据、日志、主密钥；/opt/mirror 存引擎拉取的解包镜像
+      - dockerkeeper-config:/data
+      - dockerkeeper-mirror:/opt/mirror
+      # SSH 源/目的地认证：把宿主的 SSH 私钥目录只读挂进来，
+      # 界面“认证”选择【本机SSH密钥】时填 /root/.ssh/<你的密钥文件>
+      - /root/.ssh:/root/.ssh:ro
+      # Docker Socket 源（可选）：启用后可添加“本机 Docker”节点（只读 GET 白名单接口）；
+      # 不使用 socket 源可整段移除，安全面更小
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+
+    # 仅 local_mount（CIFS/NFS 挂载目的地）需要；纯 rsync / 本地路径部署可整段移除
+    cap_add:
+      - SYS_ADMIN         # 容器内执行 mount(2) 挂载远程存储
+      - DAC_READ_SEARCH   # mount.cifs 读取凭据文件所需（缺失时 helper 直接退出）
+
+    security_opt:
+      # 容器内挂载需放行 AppArmor（docker 默认 profile 会拦截 tmpfs 挂载）。
+      # 注意：容器已持有宿主密钥与 docker.sock，本身即高权限组件——仅在确实使用
+      # local_mount 目的地时保留本段，其余场景建议移除以收窄权限
+      - apparmor=unconfined
+
+    networks:
+      # 反向代理网络：先创建 docker network create webs（external），
+      # 让代理容器与本容器同网通信；需要固定 IP 时可自行在下方添加
+      #   ipv4_address: 172.18.0.x（须与你的代理网段一致）
+      - webs
+
+volumes:
+  # 命名卷：config 卷含加密数据，mirror 卷体量取决于所备数据（可挂大盘：
+  # 在此展开 driver: local + driver_opts 指向宿主已挂载目录即可）
+  dockerkeeper-config:
+  dockerkeeper-mirror:
+
+networks:
+  webs:
+    # external = 复用宿主上已存在的网络（docker network create webs）
+    external: true

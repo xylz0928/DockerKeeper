@@ -1,0 +1,6 @@
+.pylibs
+.bootstrap
+.data
+__pycache__
+*.pyc
+.git
