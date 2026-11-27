@@ -5,7 +5,7 @@
 **自托管多节点 Docker 备份面板** — 增量拉取 · 本地打包 · 变更才传输 · 完整性自愈
 
 [![version](https://img.shields.io/badge/version-1.9.4-blue?style=flat-square)](https://github.com/xylz0928/DockerKeeper)
-[![license](https://img.shields.io/badge/license-MIT-green?style=flat-square)](LICENSE)
+[![license](https://img.shields.io/badge/license--Apache%202.0-green?style=flat-square)](LICENSE)
 
 **简体中文** | [English](README.en.md)
 

@@ -5,7 +5,7 @@
 **Self-hosted multi-node Docker backup panel** — incremental pull · local packing · ship changed only · integrity self-healing
 
 [![version](https://img.shields.io/badge/version-1.9.4-blue?style=flat-square)](https://github.com/xylz0928/DockerKeeper)
-[![license](https://img.shields.io/badge/license-MIT-green?style=flat-square)](LICENSE)
+[![license](https://img.shields.io/badge/license--Apache%202.0-green?style=flat-square)](LICENSE)
 
 [中文](README.md) | **English**
 
