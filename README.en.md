@@ -49,12 +49,19 @@ DockerKeeper collapses all four into **one pipeline and one panel**: every host 
 
 ## 🖼 Screenshots
 
-Sources · Containers · Plans (dark theme):
+**Sources**
 
-<img src="https://raw.githubusercontent.com/xylz0928/ReadmeContents/main/DockerKeeper/DockerKeeper_EN.jpg" width="100%" alt="DockerKeeper panel screenshot (English)">
+<img src="https://raw.githubusercontent.com/xylz0928/ReadmeContents/main/DockerKeeper/DockerKeeper_Sources_EN.png" width="100%" alt="Sources">
+
+**Containers**
+
+<img src="https://raw.githubusercontent.com/xylz0928/ReadmeContents/main/DockerKeeper/DockerKeeper_Containers_EN.png" width="100%" alt="Containers">
+
+**Plans**
+
+<img src="https://raw.githubusercontent.com/xylz0928/ReadmeContents/main/DockerKeeper/DockerKeeper_Plans_EN.png" width="100%" alt="Plans">
 
 ---
-
 ## 🚀 Quick start
 
 ```bash

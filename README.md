@@ -49,12 +49,19 @@ DockerKeeper 把这四条收敛为**一条流水线 + 一块面板**：多主机
 
 ## 🖼 显示效果
 
-备份源 · 容器 · 计划 三页拼接（深色主题）：
+**备份源**
 
-<img src="https://raw.githubusercontent.com/xylz0928/ReadmeContents/main/DockerKeeper/DockerKeeper_CN.jpg" width="100%" alt="DockerKeeper 面板截图（中文）">
+<img src="https://raw.githubusercontent.com/xylz0928/ReadmeContents/main/DockerKeeper/DockerKeeper_Sources_CN.png" width="100%" alt="备份源">
+
+**容器**
+
+<img src="https://raw.githubusercontent.com/xylz0928/ReadmeContents/main/DockerKeeper/DockerKeeper_Containers_CN.png" width="100%" alt="容器">
+
+**计划**
+
+<img src="https://raw.githubusercontent.com/xylz0928/ReadmeContents/main/DockerKeeper/DockerKeeper_Plans_CN.png" width="100%" alt="计划">
 
 ---
-
 ## 🚀 快速开始
 
 ```bash
