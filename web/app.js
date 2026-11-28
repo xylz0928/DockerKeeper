@@ -1746,7 +1746,8 @@ function renderNotify(keepChecked) {
     r.checked = r.value === langVal;
     r.disabled = !!langEnv;
     const opt = r.closest(".type-opt");
-    if (opt) opt.classList.toggle("env-choice", !!langEnv);
+    // 只标记“生效项”（值相等的那个），不能两个都亮
+    if (opt) opt.classList.toggle("env-choice", !!langEnv && r.value === langVal);
   });
   const sec = $("#n_secret");
   sec.value = "";

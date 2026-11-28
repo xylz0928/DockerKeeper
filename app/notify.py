@@ -195,7 +195,7 @@ def _run_report(rec: dict, lang: str = "zh-CN") -> tuple[str, str]:
         rows.append(f'<tr><td style="color:{color};font-weight:700;padding-right:6px;white-space:nowrap">{mark}</td>'
                     f'<td style="padding-right:6px;white-space:nowrap">{tag}</td>'
                     f'<td style="font-family:ui-monospace,Menlo,monospace;white-space:nowrap">{_esc(node)}<b>{_esc(r.get("task"))}</b></td>'
-                    f'<td style="color:#555;font-size:12px">{_esc(detail[:220])}</td></tr>')
+                    f'<td style="color:#555;font-size:12px">{_esc(detail[:220]) if st == "fail" else ""}</td></tr>')
         # ---- 钉钉 md（官方子集：无颜色/无内联样式 -> emoji 代色、反引号防下划线被解析成斜体）----
         # 与网页语义一致：成功=✅、健康跳过（远端存档仍在）=♻️、非健康跳过=🟡、失败=❌
         if st == "fail":
@@ -208,7 +208,8 @@ def _run_report(rec: dict, lang: str = "zh-CN") -> tuple[str, str]:
             emoji = "🟡"
         ttag = f"**[{tm[0]}]** " if tm else ""
         line = f"{emoji} {ttag}`{node}{r.get('task')}`"
-        if detail:
+        # 推送保持简要：图标已表意（♻️=健康跳过 🟡=待关注 ❌=失败），仅失败行附原因
+        if detail and st == "fail":
             line += f" — `{detail[:160]}`"
         buckets["fail" if st == "fail" else ("skip" if st == "skip" else "ok")].append(line)
     html_doc = ('<div style="font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif">'
