@@ -43,9 +43,9 @@ DockerKeeper collapses all four into **one pipeline and one panel**: every host 
 
 **Schedule & status you can trust** — cron presets (15 min → monthly); status lights roll up per stack, container and **source chip**.
 
-**Execution you can watch** — overall bar plus sub-stages (pull/dump/pack/ship: bytes · percent · speed) visible from any browser; multi-dimension logs with auto-refresh; **start/finish line pairing** that makes a killed run obvious; per-task archive history with sizes.
+**Execution you can watch** — overall bar plus sub-stages (pull/dump/pack/ship: bytes · percent · speed) visible from any browser; **structured logs** (code + args stored, rendered in your UI language, bilingual module filter) with multi-dimension filters and auto-refresh; **start/finish line pairing** that makes a killed run obvious; manual cancel keeps finished progress and reports how many tasks never ran; per-task archive history with sizes.
 
-**Notifications that reach you** — email or DingTalk (single channel), environment-first with locked fields; the full report lists every task result and truncates gracefully.
+**Notifications that reach you** — email or DingTalk (single channel), environment-first with locked fields; **notification language is independent of the UI language** (`NOTIFY_LANG`, defaults to English when unset, locking the capsule); pushes stay brief (overview + failure reasons only, conveyed by ✅/♻️/🟡/❌ — details live on the web), the full report lists every task result and truncates gracefully; manual cancel notifies too.
 
 ## 🚀 Quick start
 
@@ -109,6 +109,7 @@ networks:
 |----------|-------------|
 | `NOTIFY_CHANNEL` | `email` / `dingtalk`; omitted = auto (email params win when both set) |
 | `NOTIFY_MODE` | `fail_only` (default) / `always` |
+| `NOTIFY_LANG` | Notification language `zh-CN` / `en-US` (defaults to English); locks the capsule in the notify page when set |
 | `NOTIFY_EMAIL_HOST/PORT/USER/PASSWORD/FROM/TO/SSL` | SMTP settings; the password never leaves the server |
 | `NOTIFY_DINGTALK_WEBHOOK/SECRET` | Group bot webhook + sign secret (standard Base64 + full URL-encoding) |
 
