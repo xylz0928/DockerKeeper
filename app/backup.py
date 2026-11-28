@@ -1080,13 +1080,16 @@ async def run_backup(store, secrets, data_dir: str, node_id: str | None = None,
     if plan["mode"] == "local":
         os.makedirs(plan["archive"], exist_ok=True)
 
-    # 发起行：与收尾“执行完成”配对 —— 有发起、无收尾 = 意外退出（日志页 q=执行开始 即可对账）
+    # 发起行：与收尾“执行完成”配对 —— 有发起、无收尾 = 意外退出（日志页按 code 对账）
+    _sch = "sch" if source == "计划" else "man"
     if node_id is None and tasks is None:
-        scope = "全量"
+        logs.log("info", "备份", f"执行开始（全量·{source}）",
+                 code=f"run_start_full_{_sch}")
     else:
         _n = store.get_node(node_id) if node_id else None
-        scope = f"范围·{(_n or {}).get('name') or node_id or '?'} {len(tasks or [])}个任务"
-    logs.log("info", "备份", f"执行开始（{scope}·{source}）")
+        _nn, _nt = (_n or {}).get("name") or node_id or "?", len(tasks or [])
+        logs.log("info", "备份", f"执行开始（范围·{_nn} {_nt}个任务·{source}）",
+                 code=f"run_start_scoped_{_sch}", args={"node": _nn, "n": _nt})
 
     nodes = [store.get_node(node_id)] if node_id else store.list_nodes()
     results = []
@@ -1172,16 +1175,18 @@ async def run_backup(store, secrets, data_dir: str, node_id: str | None = None,
             info = task_map.get(task)
             if info is None:
                 results.append({"task": task, "status": "skip",
-                                "error": "不在当前源数据中（容器已停止或已删除）"})
+                                "error": "不在当前源数据中（容器已停止或已删除）", "code": "no_source"})
                 continue
             if info["type"] == "orphan":
                 results.append({"task": task, "status": "skip",
-                                "error": "孤儿卷备份下一轮接入"})
+                                "error": "孤儿卷备份下一轮接入", "code": "orphan_next"})
                 continue
             if info["type"] == "dump" and info.get("engine") not in ("mysql", "mariadb", "postgres"):
                 results.append({"task": task, "status": "skip",
                                 "error": f"{info.get('engine') or '未知'} 引擎的 dump 下一轮接入"
-                                         "（当前支持 mysql / mariadb / postgres）"})
+                                         "（当前支持 mysql / mariadb / postgres）",
+                                "code": "dump_next",
+                                "args": {"engine": info.get("engine") or "?"}})
                 continue
             if info["type"] == "compose" and node.get("type") == "socket":
                 results.append({"task": task, "status": "skip",
@@ -1237,7 +1242,7 @@ async def run_backup(store, secrets, data_dir: str, node_id: str | None = None,
                     if intact:
                         # 健康态：镜像最新 + 远端存档完整 -> 视为正常（绿）
                         results.append({"task": task, "status": "skip", "up_to_date": True,
-                                        "error": "mirror 无变化，远端存档仍在（跳过）"})
+                                        "error": "mirror 无变化，远端存档仍在（跳过）", "code": "uptodate"})
                         continue
                     note = "mirror 无变化，但远端存档缺失或与发运记录不符（中断/损坏），已补传"
 
@@ -1258,7 +1263,7 @@ async def run_backup(store, secrets, data_dir: str, node_id: str | None = None,
                 ship_state[sig_key] = {"sig": sig, "fname": fname, "size": _sz}
                 _ship_state_save(ship_state)
                 results.append({"task": task, "status": "ok", "plane": "archive", "file": fname,
-                                **({"note": note} if note else {})})
+                                **({"note": note, "code": "repaired"} if note else {})})
             except AccessError as e:
                 results.append({"task": task, "status": "fail", "error": f"[{e.kind}] {e}"})
             except Exception as e:
@@ -1289,7 +1294,8 @@ async def run_backup(store, secrets, data_dir: str, node_id: str | None = None,
         try:
             mirror_pruned = prune_unselected_mirror(store)
             if mirror_pruned:
-                logs.log("info", "备份", f"全量收尾：清理取消任务的 mirror 数据 {mirror_pruned} 项")
+                logs.log("info", "备份", f"全量收尾：清理取消任务的 mirror 数据 {mirror_pruned} 项",
+                         code="mirror_pruned_full", args={"n": mirror_pruned})
         except Exception:
             mirror_pruned = 0
     ok = sum(1 for r in results if r["status"] == "ok")
@@ -1307,7 +1313,9 @@ async def run_backup(store, secrets, data_dir: str, node_id: str | None = None,
     # 结构化日志：完成摘要 + 逐条失败（写失败静默，绝不影响业务）
     lvl = "error" if fail else ("warn" if rec.get("canceled") else "info")
     logs.log(lvl, "备份",
-             f"执行完成 成功{ok} 失败{fail} 跳过{skip} 耗时{_fmt_dur(rec['duration_s'])}"
+             f"执行完成 成功{ok} 失败{fail} 跳过{skip} 耗时{_fmt_dur(rec['duration_s'])}",
+             code="run_done", args={"ok": ok, "fail": fail, "skip": skip,
+                                    "dur": _fmt_dur(rec["duration_s"])}
              + (f" ·清理过期{pruned.get('removed', 0)}个" if pruned.get("removed") else ""))
     for r in results:
         if r.get("status") == "fail":

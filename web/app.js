@@ -101,7 +101,13 @@ function bindControls() {
     state.lang = LANG_ORDER[(Math.max(0, LANG_ORDER.indexOf(state.lang)) + 1) % LANG_ORDER.length];
     localStorage.setItem("dk_lang", state.lang);
     document.documentElement.lang = langResolved();
-    applyI18n(); renderNodes(); renderBrowse();
+    // 动态内容（日志行/计划卡/浏览树）没有 data-i18n，必须按新语言重绘
+    applyI18n();
+    renderNodes();
+    renderBrowse();
+    if (state.view === "log") queryLogs();
+    if (state.view === "plan") renderPlan();
+    if (state.view === "notify") renderNotify();
     saveSettings({ lang: state.lang });
   });
   $("#themeBtn").addEventListener("click", () => {
@@ -432,7 +438,7 @@ function nodeChipDot(nodeName, cnt) {
   const rows = ((((state.plan || {}).last_run || {}).results) || []).filter(r => r.node === nodeName);
   if (!rows.length) return "";
   const eff = r => (r.status === "ok" || (r.status === "skip"
-      && (r.up_to_date || (r.error || "").indexOf("远端存档仍在") !== -1))) ? "ok"
+      && (r.up_to_date || r.code === "uptodate" || (r.error || "").indexOf("远端存档仍在") !== -1))) ? "ok"
     : r.status === "fail" ? "fail" : "skip";
   const es = rows.map(eff);
   const status = es.every(x => x === "ok") ? "ok"
@@ -1440,14 +1446,19 @@ function planLineHtml(r) {
   const tm = TYPE_TAGS[r.type];
   const typeTag = tm ? `<span class="tag plane ${tm[1]}">${tm[0]}</span>` : "";
   const nodePre = r.node ? `<span class="run-node">${esc(r.node)} / </span>` : "";
+  // 结果行 code 优先（可翻译），无 code 回落原文
+  const rk = r.code ? "res." + r.code : "";
+  const rTxt = rk && t(rk) !== rk ? tf(t(rk), r.args || {}) : null;
+  const errDisp = rTxt || r.error || "";
+  const noteDisp = (r.code === "repaired" && rTxt) ? rTxt : (r.note || "");
   // 健康跳过：带标记，或原因文本即"远端存档仍在"（兼容 up_to_date 标记出现前的旧记录）
   const uptodate = r.status === "skip"
-    && (r.up_to_date || (r.error || "").indexOf("远端存档仍在") !== -1);
+    && (r.up_to_date || r.code === "uptodate" || (r.error || "").indexOf("远端存档仍在") !== -1);
   return `<div class="pr-row run-${esc(r.status)}${uptodate ? " run-uptodate" : ""}">
     <span class="run-mark">${mark}</span>${typeTag}
     <span class="run-task">${nodePre}${esc(r.task)}</span>
-    ${r.error ? `<span class="run-err">${esc(r.error)}</span>` : ""}
-    ${r.note ? `<span class="run-note">${esc(r.note)}</span>` : ""}
+    ${errDisp ? `<span class="run-err">${esc(errDisp)}</span>` : ""}
+    ${noteDisp ? `<span class="run-note">${esc(noteDisp)}</span>` : ""}
   </div>`;
 }
 // ---------- crond 表达式（与后端 _cron_match 同语义） ----------
@@ -1566,7 +1577,8 @@ async function queryLogs() {
     const list = $("#logList");
     const items = res.items || [];
     // 内容没变就不重建（3s轮询下保滚动位置/防闪烁）
-    const sig = [L.page, lv, md, q, fr, to, res.total,
+    // 语言也进签名：切换语言必须重绘（否则 code 渲染仍是旧语言）
+    const sig = [langResolved(), L.page, lv, md, q, fr, to, res.total,
       items.length ? items[0].t + "|" + items[0].msg + "|" + items[items.length - 1].t : ""].join("#");
     if (sig === _logSig && list.children.length) return;
     _logSig = sig;
@@ -1575,10 +1587,13 @@ async function queryLogs() {
       const lv = e.level || "info";
       const cls = lv === "error" ? "lv-error" : lv === "warn" ? "lv-warn" : "lv-info";
       const time = String(e.t || "").replace("T", " ").replace(/([+-]\d{2}:\d{2}|Z)$/, "");
+      // 结构化日志：有 code 且当前语言存在该键 -> 按语言渲染；否则回落写入时文本
+      const k = e.code ? "logc." + e.code : "";
+      const txt = k && t(k) !== k ? tf(t(k), e.args || {}) : (e.msg || "");
       return `<div class="log-row"><span class="log-t">${esc(time)}</span>`
         + `<span class="lv ${cls}">${esc(lv)}</span>`
         + `<span class="tag log-m">${esc(e.module || "")}</span>`
-        + `<span class="log-msg">${esc(e.msg || "")}</span></div>`;
+        + `<span class="log-msg">${esc(txt)}</span></div>`;
     }).join("") : `<div class="empty" style="padding:18px">${esc(t("log.empty"))}</div>`;
     list.scrollTop = _keepScroll;
     $("#logPageInfo").textContent = `${L.total} · ${L.page}/${L.pages}`;
@@ -1594,6 +1609,8 @@ function collectNotifyBody() {
   const channel = ($('input[name="nchannel"]:checked') || {}).value || "none";
   const mode = ($('input[name="nmode"]:checked') || {}).value || "fail_only";
   const body = { channel, mode };
+  const lgEl = $("#n_lang");
+  if (lgEl && lgEl.value) body.lang = lgEl.value;
   if (channel === "email") {
     body.email = {
       host: $("#n_host").value.trim(), port: $("#n_port").value.trim(),
@@ -1703,6 +1720,13 @@ function renderNotify(keepChecked) {
     pw.placeholder = e.has_password ? t("form.pw_keep") : t("dest.password");
     markLock(pw, null);
   }
+  const lg = $("#n_lang");
+  if (lg) {
+    const langEnv = ((env.fields || {}).lang || "") !== "";
+    lg.value = langEnv ? env.fields.lang : (n.lang || "en-US");   // 未设默认英语
+    lg.disabled = langEnv;
+    markLock(lg, langEnv ? "NOTIFY_LANG" : null);
+  }
   const sec = $("#n_secret");
   sec.value = "";
   if (df.secret_set) {
@@ -1778,6 +1802,11 @@ async function renderPlan() {
     <div class="run-list">${lines || `<div class="empty-hint">${esc(t("plan.none"))}</div>`}</div>`;
 }
 
+// 模板参数替换：tf("执行开始（{scope}）", {scope:"全量"})
+function tf(tpl, args) {
+  if (!args) return tpl;
+  return String(tpl).replace(/\{(\w+)\}/g, (m, k) => (args[k] != null ? args[k] : m));
+}
 // 耗时人读化：45s / 2m35s / 2h5m / 3d4h（一眼看出量级）
 function fmtDur(sec) {
   sec = Math.max(0, Math.round(Number(sec) || 0));
@@ -1898,7 +1927,7 @@ function loadStatus(data) {
     const rec = byTask[task];
     if (!rec) return;                       // 从未执行 -> 无状态、无灯
     if (rec.status !== "ok" && rec.status !== "fail" && rec.status !== "skip") return;
-    const healthy = rec.up_to_date
+    const healthy = rec.up_to_date || rec.code === "uptodate"
       || (rec.status === "skip" && (rec.error || "").indexOf("远端存档仍在") !== -1);
     state.status[task] = {
       status: healthy ? "ok" : rec.status,   // 健康跳过 = 正常（绿灯）

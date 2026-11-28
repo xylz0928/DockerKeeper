@@ -26,11 +26,15 @@ def set_max(n) -> int:
     return _max
 
 
-def log(level: str, module: str, message) -> None:
+def log(level: str, module: str, message, code: str | None = None, args: dict | None = None) -> None:
+    # 结构化：code+args 供前端按当前语言渲染；msg 保留为写入时文本（检索与历史兼容）
     entry = {
         "t": datetime.now().astimezone().isoformat(timespec="seconds"),
         "level": level, "module": module, "msg": str(message)[:2000],
     }
+    if code:
+        entry["code"] = code
+        entry["args"] = args or {}
     with _lock:
         try:
             os.makedirs(os.path.dirname(_path), exist_ok=True)

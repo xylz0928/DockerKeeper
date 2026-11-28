@@ -20,8 +20,10 @@ def env_info() -> dict:
     if ch not in ("email", "dingtalk"):
         ch = "email" if email_env else ("dingtalk" if ding_env else "none")
     mode = (os.environ.get("NOTIFY_MODE") or "").strip()
+    lang = (os.environ.get("NOTIFY_LANG") or "").strip()
     return {"channel": ch, "email": email_env, "dingtalk": ding_env,
-            "mode": mode if mode in ("fail_only", "always") else None}
+            "mode": mode if mode in ("fail_only", "always") else None,
+            "lang": lang if lang in ("zh-CN", "en-US") else None}
 
 
 def _email_cfg(cfg: dict, secrets) -> dict:
@@ -90,7 +92,9 @@ def _send_dingtalk(d: dict, title: str, text: str) -> None:
     _MAXB = 18000
     if len(text.encode("utf-8")) > _MAXB:
         cut = text.encode("utf-8")[:_MAXB - 160].decode("utf-8", errors="ignore")
-        text = (cut.rstrip() + "\n\n…（消息超长已截断，完整报告请前往 DockerKeeper 系统查看详细报告）")
+        from . import i18n as _i
+        _d = _i["STRINGS"]["zh" if str(lang).lower().startswith("zh") else "en"]
+        text = cut.rstrip() + "\n\n" + _d["rpt.cut"]
     payload = {"msgtype": "markdown", "markdown": {"title": title, "text": text}}
     r = httpx.post(url, json=payload, timeout=15)
     if r.status_code >= 400:
@@ -117,6 +121,7 @@ def env_fields() -> dict:
             "webhook": os.environ.get("NOTIFY_DINGTALK_WEBHOOK") or "",
             "secret_set": bool(os.environ.get("NOTIFY_DINGTALK_SECRET")),
         },
+        "lang": (os.environ.get("NOTIFY_LANG") or "").strip(),
     }
 
 
@@ -149,18 +154,20 @@ def _esc(x) -> str:
     return (str(x).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
 
 
-def _run_report(rec: dict) -> tuple[str, str]:
+def _run_report(rec: dict, lang: str = "zh-CN") -> tuple[str, str]:
     """计划页完整信息 -> (markdown文本, HTML全文)：概览 + 逐任务行（状态色标/类型标签/源前缀/明细）"""
+    from . import i18n
+    d = i18n.STRINGS["zh" if str(lang).lower().startswith("zh") else "en"]
     ok, fail, skip = rec.get("ok"), rec.get("fail"), rec.get("skip")
-    head = f"成功{ok} 失败{fail} 跳过{skip} ·耗时{_fmt_dur(rec.get('duration_s'))}"
+    head = d["rpt.summary"].format(a=ok, b=fail, c=skip, d=_fmt_dur(rec.get("duration_s")))
     if rec.get("canceled"):
-        head += " ·已终止"
+        head += " ·" + d["rpt.canceled"]
     extra = ""
     pr = rec.get("pruned") or {}
     if (pr.get("removed") or 0) > 0:
-        extra += f" ·清理过期存档{pr['removed']}个"
+        extra += " ·" + d["rpt.pruned"].format(n=pr["removed"])
     if rec.get("mirror_pruned"):
-        extra += f" ·清理取消任务mirror {rec['mirror_pruned']}项"
+        extra += " ·" + d["rpt.mpruned"].format(n=rec["mirror_pruned"])
     TYPE = {"compose": ("compose", "#2f7fe0"), "volume": ("volume", "#06b6d4"),
             "folder": ("folder", "#64748b"), "dump": ("db", "#a78bfa")}
     rows, buckets = [], {"fail": [], "ok": [], "skip": []}
@@ -194,11 +201,12 @@ def _run_report(rec: dict) -> tuple[str, str]:
                 f'<div style="color:#444;font-size:13px">{_esc(rec.get("at"))} · <b>{_esc(head)}</b>{_esc(extra)}</div>'
                 '<table style="border-collapse:collapse;margin-top:8px;width:100%;font-size:13px">'
                 + "".join(rows) + "</table></div>")
-    md = [f"### DockerKeeper 备份报告",
-          f"**{_esc(rec.get('at'))}** · ✅成功 **{ok}** · ❌失败 **{fail}** · ⏭跳过 **{skip}** · ⏱{_fmt_dur(rec.get('duration_s'))}"]
+    md = [f"### {d['rpt.title']}",
+          f"**{_esc(rec.get('at'))}** · {head}"]
     if extra.strip(" ·"):
         md.append(f"> {extra.strip(' ·')}")
-    for key, title, _m in (("fail", "❌ 失败", "✗"), ("ok", "✅ 成功", "✓"), ("skip", "⏭ 跳过", "○")):
+    for key, tkey in (("fail", "rpt.gfail"), ("ok", "rpt.gok"), ("skip", "rpt.gskip")):
+        title = d[tkey]
         lines = buckets[key]
         if not lines:
             continue
@@ -223,12 +231,15 @@ def send_run(store, secrets, rec: dict) -> None:
         if mode == "fail_only" and not fails and not rec.get("canceled"):
             return
         # 计划页完整信息：概览 + 全部任务行（非只列失败）
-        subject = f"DockerKeeper 备份 · 成功{rec.get('ok')} 失败{rec.get('fail')} 跳过{rec.get('skip')}"
-        md, html_doc = _run_report(rec)
+        lang = env.get("lang") or cfg.get("lang") or "en-US"
+        from . import i18n as _i18n
+        _d = _i18n.STRINGS["zh" if str(lang).lower().startswith("zh") else "en"]
+        subject = _d["rpt.subject"].format(a=rec.get("ok"), b=rec.get("fail"), c=rec.get("skip"))
+        md, html_doc = _run_report(rec, lang)
         send(cfg, secrets, subject, md, html=html_doc)
     except Exception as e:
         from . import logs
-        logs.log("error", "系统", f"通知发送失败: {e}")
+        logs.log("error", "系统", f"通知发送失败: {e}", code="notify_fail", args={"e": str(e)[:200]})
         return
     from . import logs
-    logs.log("info", "系统", f"通知已发送（通道 {ch}）")
+    logs.log("info", "系统", f"通知已发送（通道 {ch}）", code="notify_sent", args={"ch": ch})
