@@ -47,6 +47,14 @@ DockerKeeper 把这四条收敛为**一条流水线 + 一块面板**：多主机
 
 **通知到人**——邮件或钉钉单通道、env 优先灰显锁定；**通知语言独立于页面语言**（`NOTIFY_LANG`，未设默认英语，设置后界面胶囊锁定）；推送保持简要（概览+失败原因，✅/♻️/🟡/❌ 图标表意，详情看网页），完整报告含每条任务结果、超长自动截断；手动终止同样发通知。
 
+## 🖼 显示效果
+
+备份源 · 容器 · 计划 三页拼接（深色主题）：
+
+<img src="https://raw.githubusercontent.com/xylz0928/ReadmeContents/main/DockerKeeper/DockerKeeper_CN.jpg" width="100%" alt="DockerKeeper 面板截图（中文）">
+
+---
+
 ## 🚀 快速开始
 
 ```bash

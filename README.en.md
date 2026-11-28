@@ -47,6 +47,14 @@ DockerKeeper collapses all four into **one pipeline and one panel**: every host 
 
 **Notifications that reach you** — email or DingTalk (single channel), environment-first with locked fields; **notification language is independent of the UI language** (`NOTIFY_LANG`, defaults to English when unset, locking the capsule); pushes stay brief (overview + failure reasons only, conveyed by ✅/♻️/🟡/❌ — details live on the web), the full report lists every task result and truncates gracefully; manual cancel notifies too.
 
+## 🖼 Screenshots
+
+Sources · Containers · Plans (dark theme):
+
+<img src="https://raw.githubusercontent.com/xylz0928/ReadmeContents/main/DockerKeeper/DockerKeeper_EN.jpg" width="100%" alt="DockerKeeper panel screenshot (English)">
+
+---
+
 ## 🚀 Quick start
 
 ```bash
