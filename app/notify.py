@@ -23,7 +23,7 @@ def env_info() -> dict:
     lang = (os.environ.get("NOTIFY_LANG") or "").strip()
     return {"channel": ch, "email": email_env, "dingtalk": ding_env,
             "mode": mode if mode in ("fail_only", "always") else None,
-            "lang": lang if lang in ("zh-CN", "en-US") else None}
+            "notify_lang": lang if lang in ("zh-CN", "en-US") else None}
 
 
 def _email_cfg(cfg: dict, secrets) -> dict:
@@ -121,7 +121,7 @@ def env_fields() -> dict:
             "webhook": os.environ.get("NOTIFY_DINGTALK_WEBHOOK") or "",
             "secret_set": bool(os.environ.get("NOTIFY_DINGTALK_SECRET")),
         },
-        "lang": (os.environ.get("NOTIFY_LANG") or "").strip(),
+        "notify_lang": (os.environ.get("NOTIFY_LANG") or "").strip(),
     }
 
 
@@ -162,12 +162,15 @@ def _run_report(rec: dict, lang: str = "zh-CN") -> tuple[str, str]:
     head = d["rpt.summary"].format(a=ok, b=fail, c=skip, d=_fmt_dur(rec.get("duration_s")))
     if rec.get("canceled"):
         head += " ·" + d["rpt.canceled"]
-    extra = ""
+        if rec.get("not_run"):
+            head += " ·" + d["rpt.notrun"].format(n=rec["not_run"])
+    _parts = []
     pr = rec.get("pruned") or {}
     if (pr.get("removed") or 0) > 0:
-        extra += " ·" + d["rpt.pruned"].format(n=pr["removed"])
+        _parts.append(d["rpt.pruned"].format(n=pr["removed"]))
     if rec.get("mirror_pruned"):
-        extra += " ·" + d["rpt.mpruned"].format(n=rec["mirror_pruned"])
+        _parts.append(d["rpt.mpruned"].format(n=rec["mirror_pruned"]))
+    extra = (" · " + " · ".join(_parts)) if _parts else ""
     TYPE = {"compose": ("compose", "#2f7fe0"), "volume": ("volume", "#06b6d4"),
             "folder": ("folder", "#64748b"), "dump": ("db", "#a78bfa")}
     rows, buckets = [], {"fail": [], "ok": [], "skip": []}
@@ -185,12 +188,24 @@ def _run_report(rec: dict, lang: str = "zh-CN") -> tuple[str, str]:
                f'color:{tm[1]};background:{tm[1]}2e">{tm[0]}</span>') if tm else ""
         node = f'{r.get("node")} / ' if r.get("node") else ""
         detail = str(r.get("error") or r.get("note") or r.get("file") or "")
+        if r.get("code"):
+            _k = ("res." + r["code"])
+            if _k in d:
+                detail = d[_k].format(**(r.get("args") or {}))
         rows.append(f'<tr><td style="color:{color};font-weight:700;padding-right:6px;white-space:nowrap">{mark}</td>'
                     f'<td style="padding-right:6px;white-space:nowrap">{tag}</td>'
                     f'<td style="font-family:ui-monospace,Menlo,monospace;white-space:nowrap">{_esc(node)}<b>{_esc(r.get("task"))}</b></td>'
                     f'<td style="color:#555;font-size:12px">{_esc(detail[:220])}</td></tr>')
         # ---- 钉钉 md（官方子集：无颜色/无内联样式 -> emoji 代色、反引号防下划线被解析成斜体）----
-        emoji = "❌" if st == "fail" else ("✅" if (st == "ok" or uptodate) else "🟡")
+        # 与网页语义一致：成功=✅、健康跳过（远端存档仍在）=♻️、非健康跳过=🟡、失败=❌
+        if st == "fail":
+            emoji = "❌"
+        elif uptodate:
+            emoji = "♻️"
+        elif st == "ok":
+            emoji = "✅"
+        else:
+            emoji = "🟡"
         ttag = f"**[{tm[0]}]** " if tm else ""
         line = f"{emoji} {ttag}`{node}{r.get('task')}`"
         if detail:
@@ -211,7 +226,7 @@ def _run_report(rec: dict, lang: str = "zh-CN") -> tuple[str, str]:
         if not lines:
             continue
         md.append("")
-        md.append(f"**{title}（{len(lines)}）**")
+        md.append("**" + title.format(n=len(lines)) + "**")
         md.extend(f"{i}. {ln}" for i, ln in enumerate(lines, 1))
     md_text = "\n".join(md)
     return md_text, html_doc
@@ -231,7 +246,7 @@ def send_run(store, secrets, rec: dict) -> None:
         if mode == "fail_only" and not fails and not rec.get("canceled"):
             return
         # 计划页完整信息：概览 + 全部任务行（非只列失败）
-        lang = env.get("lang") or cfg.get("lang") or "en-US"
+        lang = env.get("notify_lang") or cfg.get("notify_lang") or cfg.get("lang") or "en-US"
         from . import i18n as _i18n
         _d = _i18n.STRINGS["zh" if str(lang).lower().startswith("zh") else "en"]
         subject = _d["rpt.subject"].format(a=rec.get("ok"), b=rec.get("fail"), c=rec.get("skip"))
@@ -239,7 +254,7 @@ def send_run(store, secrets, rec: dict) -> None:
         send(cfg, secrets, subject, md, html=html_doc)
     except Exception as e:
         from . import logs
-        logs.log("error", "系统", f"通知发送失败: {e}", code="notify_fail", args={"e": str(e)[:200]})
+        logs.log("error", "sys", f"通知发送失败: {e}", code="notify_fail", args={"e": str(e)[:200]})
         return
     from . import logs
-    logs.log("info", "系统", f"通知已发送（通道 {ch}）", code="notify_sent", args={"ch": ch})
+    logs.log("info", "sys", f"通知已发送（通道 {ch}）", code="notify_sent", args={"ch": ch})

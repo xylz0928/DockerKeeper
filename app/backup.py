@@ -1083,19 +1083,19 @@ async def run_backup(store, secrets, data_dir: str, node_id: str | None = None,
     # 发起行：与收尾“执行完成”配对 —— 有发起、无收尾 = 意外退出（日志页按 code 对账）
     _sch = "sch" if source == "计划" else "man"
     if node_id is None and tasks is None:
-        logs.log("info", "备份", f"执行开始（全量·{source}）",
+        logs.log("info", "backup", f"执行开始（全量·{source}）",
                  code=f"run_start_full_{_sch}")
     else:
         _n = store.get_node(node_id) if node_id else None
         _nn, _nt = (_n or {}).get("name") or node_id or "?", len(tasks or [])
-        logs.log("info", "备份", f"执行开始（范围·{_nn} {_nt}个任务·{source}）",
+        logs.log("info", "backup", f"执行开始（范围·{_nn} {_nt}个任务·{source}）",
                  code=f"run_start_scoped_{_sch}", args={"node": _nn, "n": _nt})
 
     nodes = [store.get_node(node_id)] if node_id else store.list_nodes()
     results = []
     ship_state = _ship_state()
+    total = 0
     if job is not None:
-        total = 0
         for n in nodes:
             if not n:
                 continue
@@ -1294,7 +1294,7 @@ async def run_backup(store, secrets, data_dir: str, node_id: str | None = None,
         try:
             mirror_pruned = prune_unselected_mirror(store)
             if mirror_pruned:
-                logs.log("info", "备份", f"全量收尾：清理取消任务的 mirror 数据 {mirror_pruned} 项",
+                logs.log("info", "backup", f"全量收尾：清理取消任务的 mirror 数据 {mirror_pruned} 项",
                          code="mirror_pruned_full", args={"n": mirror_pruned})
         except Exception:
             mirror_pruned = 0
@@ -1306,25 +1306,33 @@ async def run_backup(store, secrets, data_dir: str, node_id: str | None = None,
         "ok": ok, "fail": fail, "skip": skip,
         "duration_s": round(time.time() - t0, 1),
         "canceled": bool(job and job.get("canceled")),
+        # 手动终止时：计划内但未执行的任务数（已备份进度仍完整保留在本条记录里）
+        "not_run": (max(0, total - len(results)) if (job and job.get("canceled")) else 0),
         "pruned": pruned,
         "mirror_pruned": mirror_pruned,
         "results": results,
     }
     # 结构化日志：完成摘要 + 逐条失败（写失败静默，绝不影响业务）
     lvl = "error" if fail else ("warn" if rec.get("canceled") else "info")
-    logs.log(lvl, "备份",
-             f"执行完成 成功{ok} 失败{fail} 跳过{skip} 耗时{_fmt_dur(rec['duration_s'])}",
-             code="run_done", args={"ok": ok, "fail": fail, "skip": skip,
-                                    "dur": _fmt_dur(rec["duration_s"])}
-             + (f" ·清理过期{pruned.get('removed', 0)}个" if pruned.get("removed") else ""))
+    _extra = (f" ·清理过期{pruned.get('removed', 0)}个" if pruned.get("removed") else "")
+    _cancel = (f" ·手动终止 未执行{rec['not_run']}项" if rec.get("canceled") else "")
+    logs.log(lvl, "backup",
+             f"执行完成 成功{ok} 失败{fail} 跳过{skip} 耗时{_fmt_dur(rec['duration_s'])}"
+             + _cancel + _extra,
+             code="run_done_canceled" if rec.get("canceled") else "run_done",
+             args={"ok": ok, "fail": fail, "skip": skip,
+                   "dur": _fmt_dur(rec["duration_s"]),
+                   **({"notrun": rec["not_run"]} if rec.get("canceled") else {})})
     for r in results:
         if r.get("status") == "fail":
-            logs.log("error", "备份", f'{r.get("task")}: {str(r.get("error") or "")[:160]}')
+            logs.log("error", "backup", f'{r.get("task")}: {str(r.get("error") or "")[:160]}')
     if node_id is None and tasks is None:
         store.set_plan_last_run(rec)
+    # 通知：全量完成 / 任何一次手动终止，都应发出（终止需让人知道停了）
+    if (node_id is None and tasks is None) or rec.get("canceled"):
         try:
             from . import notify as notify_mod
-            notify_mod.send_run(store, secrets, rec)   # 全量完成通知（仅全量；失败优先策略）
+            notify_mod.send_run(store, secrets, rec)
         except Exception:
             pass
     return rec

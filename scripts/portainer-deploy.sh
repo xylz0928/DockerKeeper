@@ -69,8 +69,9 @@ json.dump({
     "StackFileContent": content,
     "Env": [{"name": "DK_IMAGE_TAG", "value": tag}],
     "FromAppTemplate": False,
-    # 仅 Env 变化时 Portainer 判定“无变更”不重建容器 -> 强制重新拉取并部署
-    "RepullImageAndRedeploy": True,
+    # 仅 Env 变化时 Portainer 判定“无变更”不重建容器 -> 强制重新拉取并部署；
+    # 本地验证可用 PORTAINER_REPULL=0 跳过拉取（镜像已在宿主本地）
+    "RepullImageAndRedeploy": os.environ.get("PORTAINER_REPULL", "1") != "0",
 }, sys.stdout, ensure_ascii=False)
 PY
 mv "$PAYLOAD.tmp" "$PAYLOAD" 2>/dev/null || true

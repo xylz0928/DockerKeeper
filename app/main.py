@@ -587,7 +587,7 @@ def _public_notify(n: dict) -> dict:
     d.pop("secret", None)
     return {"channel": n.get("channel") or "none",
             "mode": n.get("mode") or "fail_only",
-            "lang": n.get("lang") or "en-US",
+            "notify_lang": n.get("notify_lang") or n.get("lang") or "en-US",
             "email": {**e, "has_password": bool(e.get("password_ref"))},
             "dingtalk": {**d, "has_secret": bool(d.get("secret_ref"))}}
 
@@ -597,7 +597,7 @@ async def api_notify_save(request: Request):
     body = await request.json()
     channel = str(body.get("channel") or "none")
     mode = str(body.get("mode") or "fail_only")
-    lang = str(body.get("lang") or "")
+    lang = str(body.get("notify_lang") or "")
     if lang and lang not in ("zh-CN", "en-US"):
         return _err("lang 必须是 zh-CN / en-US")
     if channel not in ("none", "email", "dingtalk"):
@@ -606,7 +606,7 @@ async def api_notify_save(request: Request):
         return _err("模式必须是 fail_only / always")
     env = notify_mod.env_info()
     cfg = {"channel": channel, "mode": mode,
-           **({"lang": lang} if lang else {}),
+           **({"notify_lang": lang} if lang else {}),
            "email": dict(store.get_notify().get("email") or {}),
            "dingtalk": dict(store.get_notify().get("dingtalk") or {})}
     inc = body.get("email") or {}
@@ -638,7 +638,7 @@ async def api_notify_save(request: Request):
     if channel == "dingtalk" and not env["dingtalk"] and not dg.get("webhook"):
         return _err("钉钉需要 webhook")
     store.set_notify(cfg)
-    logs.log("info", "系统", f"通知配置已保存（通道 {channel}，模式 {mode}）",
+    logs.log("info", "sys", f"通知配置已保存（通道 {channel}，模式 {mode}）",
              code="notify_cfg", args={"ch": channel, "mode": mode})
     return {"ok": True, "notify": _public_notify(store.get_notify()), "notify_env": notify_mod.env_info()}
 
@@ -648,6 +648,7 @@ async def api_notify_test(request: Request):
     body = await request.json()
     cfg = {"channel": str(body.get("channel") or "none"),
            "mode": str(body.get("mode") or "fail_only"),
+           **({"notify_lang": str(body.get("notify_lang"))} if body.get("notify_lang") else {}),
            "email": dict(body.get("email") or {}),
            "dingtalk": dict(body.get("dingtalk") or {})}
     # 表单未带密码时沿用已存引用
@@ -658,12 +659,17 @@ async def api_notify_test(request: Request):
     if not cfg["dingtalk"].get("secret"):
         cfg["dingtalk"].update({k: v for k, v in (store.get_notify().get("dingtalk") or {}).items()
                                 if k.endswith("_ref") or k == "webhook"})
+    # 测试消息同样跟随通知语言（env 优先，其次表单选择，最后存储值）
+    _lang = (notify_mod.env_info().get("notify_lang") or cfg.get("notify_lang")
+             or (store.get_notify() or {}).get("notify_lang") or "en-US")
+    _d = i18n.STRINGS["zh" if str(_lang).lower().startswith("zh") else "en"]
+    _stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     try:
-        notify_mod.send(cfg, secrets_store, "DockerKeeper 测试通知",
-                        f"这是一条测试消息 · {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+        notify_mod.send(cfg, secrets_store, _d["ntest.subject"],
+                        _d["ntest.body"].format(t=_stamp))
     except Exception as e:
         return _err(f"发送失败: {e}")
-    logs.log("info", "系统", "测试通知已发送", code="notify_test")
+    logs.log("info", "sys", "测试通知已发送", code="notify_test")
     return {"ok": True}
 
 
@@ -683,7 +689,7 @@ async def api_logs_query(request: Request):
 
 async def api_logs_clear(request: Request):
     logs.clear()
-    logs.log("info", "系统", "日志已清空", code="log_cleared")
+    logs.log("info", "sys", "日志已清空", code="log_cleared")
     return {"ok": True}
 
 
@@ -786,7 +792,7 @@ async def api_destination_save(request: Request):
             targets.disconnect_mounted()
         except Exception:
             pass
-    logs.log("info", "目的地", f"已保存 {d.get('name')}（{d.get('type')}）",
+    logs.log("info", "dest", f"已保存 {d.get('name')}（{d.get('type')}）",
              code="dest_saved", args={"name": d.get("name"), "type": d.get("type")})
     return _public_destination(d)
 
@@ -856,12 +862,12 @@ async def api_node_selection(request: Request):
     if not backup_mod.job_running():
         mirror_pruned = backup_mod.prune_unselected_mirror(store)
         if mirror_pruned:
-            logs.log("info", "备份", f"选择已保存：清理取消任务的 mirror 数据 {mirror_pruned} 项（{node['name']}）",
+            logs.log("info", "backup", f"选择已保存：清理取消任务的 mirror 数据 {mirror_pruned} 项（{node['name']}）",
                  code="sel_pruned", args={"n": mirror_pruned, "node": node["name"]})
     # A3：选中自身 config 卷 -> 警告（加密凭据 + master key 同卷，异地恢复无法解密）
     warn_cfg = any("dockerkeeper-config" in str(k) for k, v in (body.get("selection") or {}).items() if v)
     if warn_cfg:
-        logs.log("warn", "备份",
+        logs.log("warn", "backup",
                  "选择包含 DockerKeeper 自身 config 卷：内含加密凭据且 master key 同卷，异地恢复将无法解密；"
                  "建议排除该卷，或单独妥善保管 /data/.master.key", code="own_cfg_warn")
     return {"ok": True, "selection": sel, "saved_at": _now(),
@@ -951,12 +957,12 @@ async def _schedule_loop() -> None:
             if str(plan.get("last_scheduled_at") or "") == key:
                 continue
             store.set_plan_patch({"last_scheduled_at": key})   # 先占位：每分钟至多一次
-            logs.log("info", "计划", f"到点触发全量备份 cron={cron}", code="sched_fire", args={"cron": cron})
+            logs.log("info", "plan", f"到点触发全量备份 cron={cron}", code="sched_fire", args={"cron": cron})
             backup_mod.start_job(store, secrets_store, DATA_DIR, source="计划")
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            logs.log("error", "系统", f"计划调度异常: {e}", code="sched_err", args={"e": str(e)[:200]})
+            logs.log("error", "sys", f"计划调度异常: {e}", code="sched_err", args={"e": str(e)[:200]})
             continue   # 调度器不因单次异常死亡
 
 

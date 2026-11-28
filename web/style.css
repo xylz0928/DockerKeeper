@@ -880,3 +880,8 @@ input.tri:indeterminate {
 
 a.brand { text-decoration: none; color: inherit; cursor: pointer; }
 a.brand:hover .brand-name { color: var(--primary-color-high); }
+
+/* 执行中卡片标题行：文字在左、终止按钮钉在右侧 */
+.run-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.run-head .dest-col-title { flex: 1 1 auto; min-width: 0; }
+.run-head .btn { flex: none; }

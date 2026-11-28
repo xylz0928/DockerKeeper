@@ -32,7 +32,10 @@ function esc(s) {
 }
 function langResolved() {
   if (state.lang !== "auto") return state.lang;
-  return (navigator.language || "").toLowerCase().startsWith("zh") ? "zh" : "en";
+  // auto：优先看浏览器完整语言列表（languages 通常含首选与次选），任一为中文即中文
+  const list = (navigator.languages && navigator.languages.length)
+    ? navigator.languages : [navigator.language || ""];
+  return list.some(x => String(x || "").toLowerCase().startsWith("zh")) ? "zh" : "en";
 }
 function t(k) {
   const L = langResolved();
@@ -1054,6 +1057,7 @@ function bindEvents() {
   });
   const nchannel = $$('input[name="nchannel"]');
   nchannel.forEach(r => r.addEventListener("change", () => renderNotify(true)));
+  $$('input[name="nlang"]').forEach(r => r.addEventListener("change", () => renderNotify(true)));
   $$('input[name="nmode"]').forEach(r => r.addEventListener("change", () => renderNotify(true)));
   const notifySave = $("#notifySave");
   if (notifySave) notifySave.addEventListener("click", async () => {
@@ -1550,6 +1554,12 @@ function scheduledNextText() {
   return `${n.getFullYear()}-${pad(n.getMonth() + 1)}-${pad(n.getDate())} ${pad(n.getHours())}:${pad(n.getMinutes())}`;
 }
 let _logSig = "";
+// 模块标签：新行为 code（backup/plan/dest/sys），历史行为中文原名
+function modLabel(m) {
+  if (!m) return "";
+  const k = "log.m." + m;
+  return (t(k) !== k) ? t(k) : m;
+}
 async function queryLogs() {
   if (state._logBusy) return;              // 防重入：轮询与手动刷新不叠请求
   state._logBusy = true;
@@ -1592,7 +1602,7 @@ async function queryLogs() {
       const txt = k && t(k) !== k ? tf(t(k), e.args || {}) : (e.msg || "");
       return `<div class="log-row"><span class="log-t">${esc(time)}</span>`
         + `<span class="lv ${cls}">${esc(lv)}</span>`
-        + `<span class="tag log-m">${esc(e.module || "")}</span>`
+        + `<span class="tag log-m">${esc(modLabel(e.module))}</span>`
         + `<span class="log-msg">${esc(txt)}</span></div>`;
     }).join("") : `<div class="empty" style="padding:18px">${esc(t("log.empty"))}</div>`;
     list.scrollTop = _keepScroll;
@@ -1609,8 +1619,8 @@ function collectNotifyBody() {
   const channel = ($('input[name="nchannel"]:checked') || {}).value || "none";
   const mode = ($('input[name="nmode"]:checked') || {}).value || "fail_only";
   const body = { channel, mode };
-  const lgEl = $("#n_lang");
-  if (lgEl && lgEl.value) body.lang = lgEl.value;
+  const langPick = $('input[name="nlang"]:checked');
+  if (langPick && langPick.value) body.notify_lang = langPick.value;
   if (channel === "email") {
     body.email = {
       host: $("#n_host").value.trim(), port: $("#n_port").value.trim(),
@@ -1720,13 +1730,24 @@ function renderNotify(keepChecked) {
     pw.placeholder = e.has_password ? t("form.pw_keep") : t("dest.password");
     markLock(pw, null);
   }
-  const lg = $("#n_lang");
-  if (lg) {
-    const langEnv = ((env.fields || {}).lang || "") !== "";
-    lg.value = langEnv ? env.fields.lang : (n.lang || "en-US");   // 未设默认英语
-    lg.disabled = langEnv;
-    markLock(lg, langEnv ? "NOTIFY_LANG" : null);
+  // 通知语言：胶囊单选（未设默认英语）；NOTIFY_LANG 存在时锁定并高亮为生效项
+  const langEnv = ((env.fields || {}).notify_lang || "");
+  // keepChecked=用户刚点击：以当前选中为准，绝不回弹到存储值
+  const langCur = keepChecked ? (($('input[name="nlang"]:checked') || {}).value || "") : "";
+  const langVal = langEnv || langCur || n.notify_lang || n.lang || "en-US";
+  const langBadge = $("#langEnv");
+  if (langBadge) {
+    langBadge.hidden = !langEnv;
+    if (langEnv) {
+      langBadge.textContent = t("notify.env_lang").replace("{c}", langEnv) + " · NOTIFY_LANG";
+    }
   }
+  $$('input[name="nlang"]').forEach(r => {
+    r.checked = r.value === langVal;
+    r.disabled = !!langEnv;
+    const opt = r.closest(".type-opt");
+    if (opt) opt.classList.toggle("env-choice", !!langEnv);
+  });
   const sec = $("#n_secret");
   sec.value = "";
   if (df.secret_set) {
@@ -1797,7 +1818,11 @@ async function renderPlan() {
     (rec.pruned && rec.pruned.removed > 0
       ? " · " + esc(t("plan.pruned").replace("{n}", rec.pruned.removed)) : "")
     + (rec.mirror_pruned > 0
-      ? " · " + esc(t("plan.mirror_pruned").replace("{n}", rec.mirror_pruned)) : "");
+      ? " · " + esc(t("plan.mirror_pruned").replace("{n}", rec.mirror_pruned)) : "")
+    // 手动终止：明示终止与未执行数量
+    + (rec.canceled ? " · " + esc(t("plan.canceled")) : "")
+    + (rec.canceled && rec.not_run > 0
+      ? " · " + esc(t("plan.not_run").replace("{n}", rec.not_run)) : "");
   el.innerHTML = `<div class="dest-col-title">${esc(t("plan.last"))} · ${esc(rec.at)} · ${esc(sum)} · ${esc(t("plan.duration").replace("{s}", fmtDur(rec.duration_s)))}${prunedNote}</div>
     <div class="run-list">${lines || `<div class="empty-hint">${esc(t("plan.none"))}</div>`}</div>`;
 }
@@ -1835,8 +1860,11 @@ function renderRunProgress(j) {
   el.dataset.runSig = sig;
   const elapsed = j.started_at ? (Date.now() - new Date(j.started_at).getTime()) / 1000 : null;
   const elapsedTxt = elapsed != null ? ` · ${fmtDur(elapsed)}` : "";
-  el.innerHTML = `<div class="dest-col-title">${esc(t("plan.running"))} · ${done}/${total}${elapsedTxt}`
+  // 终止按钮放在标题行右侧（固定在卡片顶部，不会被不断增长的结果列表往下顶）
+  el.innerHTML = `<div class="run-head">`
+    + `<div class="dest-col-title">${esc(t("plan.running"))} · ${done}/${total}${elapsedTxt}`
     + ` · ${j.ok || 0}✓ ${j.fail || 0}✗ ${j.skip || 0}○</div>`
+    + `<button class="btn small danger" id="runStop">${esc(t("plan.stop"))}</button></div>`
     + `<div class="run-bar"><div class="run-bar-fill" style="width:${total ? Math.round(done * 100 / total) : 0}%"></div></div>`
     + (() => {
         const g = j.stage;
@@ -1856,8 +1884,7 @@ function renderRunProgress(j) {
       })()
     + `<div class="run-meta"><span id="runCounts">${done}/${total}</span>`
     + `<span class="run-current">${esc(j.current ? t("plan.current").replace("{t}", j.current) : t("plan.running"))}</span></div>`
-    + `<div id="runList" class="run-list">${(j.results || []).map(planLineHtml).join("")}</div>`
-    + `<div class="form-actions"><button class="btn danger" id="runStop">${esc(t("plan.stop"))}</button></div>`;
+    + `<div id="runList" class="run-list">${(j.results || []).map(planLineHtml).join("")}</div>`;
   const list = el.querySelector(".run-list");
   if (list && keepScroll) list.scrollTop = keepScroll;   // 换内容也保住滚动位置
   const sb = $("#runStop");

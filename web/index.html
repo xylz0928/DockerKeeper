@@ -176,10 +176,10 @@
         </select>
         <select id="logModule">
           <option value="" data-i18n="log.allm">全部模块</option>
-          <option value="备份" data-i18n="log.m.backup">备份</option>
-          <option value="计划" data-i18n="log.m.plan">计划</option>
-          <option value="目的地" data-i18n="log.m.dest">目的地</option>
-          <option value="系统" data-i18n="log.m.sys">系统</option>
+          <option value="backup" data-i18n="log.m.backup">备份</option>
+          <option value="plan" data-i18n="log.m.plan">计划</option>
+          <option value="dest" data-i18n="log.m.dest">目的地</option>
+          <option value="sys" data-i18n="log.m.sys">系统</option>
         </select>
         <input type="date" id="logFrom" title="起始日期">
         <input type="date" id="logTo" title="结束日期">
@@ -257,14 +257,19 @@
           </div>
           <div class="empty-hint" data-i18n="notify.only_full">仅全量执行触发（范围测试不打扰）</div>
           <div class="nrow">
-            <span class="nlabel" data-i18n="notify.lang">报告语言</span>
-            <label class="field" style="min-width:180px">
-              <select id="n_lang">
-                <option value="zh-CN">简体中文 (zh-CN)</option>
-                <option value="en-US" selected>English (en-US)</option>
-              </select>
-            </label>
+            <span class="nlabel" data-i18n="notify.lang">通知语言</span>
+            <div class="type-pick compact" style="flex:1;min-width:240px">
+              <label class="type-opt">
+                <input type="radio" name="nlang" value="zh-CN">
+                <div class="type-box"><b>简体中文</b></div>
+              </label>
+              <label class="type-opt">
+                <input type="radio" name="nlang" value="en-US" checked>
+                <div class="type-box"><b>English</b></div>
+              </label>
+            </div>
           </div>
+          <div class="env-badge" id="langEnv" hidden></div>
           <div class="form-actions">
             <button class="btn" id="notifyTest" data-i18n="notify.test">发送测试</button>
             <button class="btn primary" id="notifySave" data-i18n="form.save">保存</button>

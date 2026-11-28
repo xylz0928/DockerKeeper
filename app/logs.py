@@ -57,13 +57,27 @@ def _read_all() -> list:
         return []
 
 
+# 模块 code <- 历史中文名（旧日志行的兼容集合）
+MODULE_ALIASES = {
+    "backup": ("备份",),
+    "plan": ("计划",),
+    "dest": ("目的地",),
+    "sys": ("系统",),
+}
+
+
 def query(level=None, module=None, q=None, date_from=None, date_to=None,
           page=1, page_size=50) -> dict:
     items = _read_all()
     if level:
         items = [e for e in items if e.get("level") == level]
     if module:
-        items = [e for e in items if e.get("module") == module]
+        # 模块以 code 落盘（backup/plan/dest/sys）；兼容历史中文模块名（双向）
+        names = {module} | set(MODULE_ALIASES.get(module, ()))
+        for _code, _legacy in MODULE_ALIASES.items():
+            if module in _legacy:
+                names.add(_code)
+        items = [e for e in items if e.get("module") in names]
     if q:
         ql = str(q).lower()
         items = [e for e in items
