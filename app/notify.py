@@ -160,6 +160,8 @@ def _run_report(rec: dict, lang: str = "zh-CN") -> tuple[str, str]:
     d = i18n.STRINGS["zh" if str(lang).lower().startswith("zh") else "en"]
     ok, fail, skip = rec.get("ok"), rec.get("fail"), rec.get("skip")
     head = d["rpt.summary"].format(a=ok, b=fail, c=skip, d=_fmt_dur(rec.get("duration_s")))
+    if rec.get("label"):
+        head = f"{rec['label']} · {head}"   # 单组备份：报告首行标明是哪一组
     if rec.get("canceled"):
         head += " ·" + d["rpt.canceled"]
         if rec.get("not_run"):
@@ -234,7 +236,7 @@ def _run_report(rec: dict, lang: str = "zh-CN") -> tuple[str, str]:
 
 
 def send_run(store, secrets, rec: dict) -> None:
-    """全量执行完成后的自动通知（仅全量调用；失败优先策略）"""
+    """执行完成后的自动通知（全量 / 单组手动备份 / 手动终止；失败优先策略）"""
     try:
         cfg = store.get_notify() or {}
         env = env_info()
@@ -251,6 +253,8 @@ def send_run(store, secrets, rec: dict) -> None:
         from . import i18n as _i18n
         _d = _i18n.STRINGS["zh" if str(lang).lower().startswith("zh") else "en"]
         subject = _d["rpt.subject"].format(a=rec.get("ok"), b=rec.get("fail"), c=rec.get("skip"))
+        if rec.get("label"):
+            subject = f"{rec['label']} · {subject}"   # 单组备份：标明是哪一组
         md, html_doc = _run_report(rec, lang)
         send(cfg, secrets, subject, md, html=html_doc)
     except Exception as e:

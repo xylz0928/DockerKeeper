@@ -90,11 +90,17 @@ class ConfigStore:
 
     def delete_node(self, node_id: str) -> bool:
         nodes = self._data.get("nodes", [])
+        gone = next((n for n in nodes if n["id"] == node_id), None)
         keep = [n for n in nodes if n["id"] != node_id]
         if len(keep) == len(nodes):
             return False
         self._data["nodes"] = keep
         self._data.get("selections", {}).pop(node_id, None)
+        # 一并清掉该源的每任务状态账本，避免幽灵状态残留
+        if gone and gone.get("name"):
+            ts = (self._data.get("plan") or {}).get("task_status")
+            if isinstance(ts, dict):
+                ts.pop(gone["name"], None)
         self.save()
         return True
 
@@ -140,7 +146,47 @@ class ConfigStore:
         return self._data.get("plan") or {}
 
     def set_plan_last_run(self, rec: dict) -> None:
-        self._data.setdefault("plan", {})["last_run"] = rec
+        plan = self._data.setdefault("plan", {})
+        # 覆盖前保全：把旧 last_run 的逐任务状态补进账本（只补缺失，不覆盖更新值）。
+        # 否则"第一次全绿、第二次跑到一半终止"时旧记录被整体替换，未跑到的任务状态即丢失。
+        old = plan.get("last_run") or {}
+        ts = plan.setdefault("task_status", {})
+        for r in (old.get("results") or []):
+            node, task = r.get("node"), r.get("task")
+            if not node or not task:
+                continue
+            bucket = ts.setdefault(node, {})
+            if task in bucket:
+                continue
+            entry = {k: r[k] for k in ("status", "error", "code", "up_to_date", "note")
+                     if k in r and r[k] is not None}
+            entry["at"] = r.get("at") or old.get("at")
+            bucket[task] = entry
+        plan["last_run"] = rec
+        self.save()
+
+    def set_plan_last_manual(self, rec: dict) -> None:
+        """单组/单任务手动执行的记录：单独保留，永远不覆盖 last_run（完整报告）"""
+        plan = self._data.setdefault("plan", {})
+        plan["last_manual"] = rec
+        self.save()
+
+    def record_task_status(self, node_name: str, rec: dict) -> None:
+        """每任务状态账本：任务一结束立即写入并覆盖同名旧状态（直到该任务下次执行）。
+        与 last_run（单次全量报告）解耦：范围执行、中途终止都逐项保留状态。"""
+        task = str(rec.get("task") or "")
+        if not node_name or not task:
+            return
+        plan = self._data.setdefault("plan", {})
+        ts = plan.setdefault("task_status", {})
+        bucket = ts.setdefault(node_name, {})
+        entry = {k: rec[k] for k in ("status", "at", "error", "code", "up_to_date", "note")
+                 if k in rec and rec[k] is not None}
+        bucket[task] = entry
+        # 容量护栏：容器/卷改名会留下永不重跑的旧条目，超限按时间淘汰最旧
+        if len(bucket) > 500:
+            for k in sorted(bucket, key=lambda t: str(bucket[t].get("at") or ""))[:len(bucket) - 500]:
+                bucket.pop(k, None)
         self.save()
 
     def get_log_limit(self) -> int:

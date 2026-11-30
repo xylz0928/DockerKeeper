@@ -193,6 +193,15 @@ function showForm(node = null) {
   $("#f_apiurl").value = p.api_url || "";
   $("#f_apikey").value = "";
   $("#f_skiptables").checked = !!p.skip_tls;
+  // 端点下拉：探活后缓存在 node.endpoints；没缓存时只留“自动”，保存探活后即出现
+  {
+    const eps = node?.endpoints || [];
+    const sel = $("#f_endpoint");
+    sel.innerHTML = "";
+    sel.appendChild(new Option(t("form.endpoint.auto"), ""));
+    eps.forEach(e => sel.appendChild(new Option(e.name || `#${e.id}`, String(e.id))));
+    sel.value = p.endpoint_id ? String(p.endpoint_id) : "";   // 端点已删时自动回落“自动”
+  }
   // 已设置的密钥：留空即保持
   $("#f_password").placeholder = node?.secrets?.password ? t("form.pw_keep") : t("auth.password");
   $("#f_keypaste").placeholder = node?.secrets?.key_paste ? t("form.key_keep") : t("form.key_paste");
@@ -366,6 +375,7 @@ function collectNodeBody() {
   } else {
     body.portainer = { api_url: $("#f_apiurl").value.trim(), skip_tls: $("#f_skiptables").checked };
     if ($("#f_apikey").value) body.portainer.api_key = $("#f_apikey").value;
+    if ($("#f_endpoint").value) body.portainer.endpoint_id = +$("#f_endpoint").value;
   }
   return body;
 }
@@ -420,7 +430,9 @@ function renderEndpointChips() {
   const data = state.browse.data;
   if (!chipsEl) return;
   if (!data || !data.endpoints || !data.endpoints.length) { chipsEl.innerHTML = ""; return; }
-  const active = state.browse.endpointId ?? data.endpoints[0].id;
+  const active = state.browse.endpointId
+    ?? (data.node && data.node.endpoint_id)     // 节点默认端点（与运行侧同口径）
+    ?? data.endpoints[0].id;
   state.browse.endpointId = active;
   const nid = state.browse.nodeId;
   state.epTasks[`${nid}:${active}`] = collectTasks(data);
@@ -435,10 +447,17 @@ function renderEndpointChips() {
   maybePrefetchEndpoints(nid, data, active);
 }
 // 源胶囊状态点：该源下【上次执行】的汇总（复用树聚合语义：全ok绿/全fail红/全skip跳过/其余琥珀）
-// 没启用任何子项 -> 不显示；该源上次无结果 -> 不显示
+// 没启用任何子项 -> 不显示；该源从未执行过 -> 不显示（账本 + last_run 双源合并）
 function nodeChipDot(nodeName, cnt) {
   if (!cnt) return "";
-  const rows = ((((state.plan || {}).last_run || {}).results) || []).filter(r => r.node === nodeName);
+  const plan = state.plan || {};
+  const byTask = {};
+  (((plan.last_run || {}).results) || []).forEach(r => {
+    if (r && r.task && r.node === nodeName) byTask[r.task] = r;
+  });
+  const ts = ((plan.task_status || {})[nodeName]) || {};
+  Object.keys(ts).forEach(k => { byTask[k] = { ...ts[k], task: k }; });
+  const rows = Object.values(byTask);
   if (!rows.length) return "";
   const eff = r => (r.status === "ok" || (r.status === "skip"
       && (r.up_to_date || r.code === "uptodate" || (r.error || "").indexOf("远端存档仍在") !== -1))) ? "ok"
@@ -690,11 +709,11 @@ function applyBulk(root, checked) {
     if (checked && (it.functional || it.stopped)) return;   // 功能性/已停：批量勾选跳过（需逐个确认）
     state.browse.selection[it.task] = checked;
   });
-  // 同步已渲染的复选框（收起的子项本来就没有 DOM）
+  // 同步已渲染的复选框（收起的子项本来就没有 DOM；先同步再重绘，保住外部持有的旧引用值）
   $$("#browseBody input[type=checkbox][data-task]").forEach(i => {
     i.checked = !!state.browse.selection[i.dataset.task];
   });
-  updateTriState();
+  renderBrowseKeepFocus();   // 重绘：灯（含灰点）立即刷新，三态/汇总随之更新
 }
 function wireTree() {
   $$(".container-block[data-cname]").forEach(b => {
@@ -736,6 +755,7 @@ function wireTree() {
 }
 
 function renderBrowse() {
+  hideStatusPop();   // 重绘即换 DOM：旧灯上的弹层（含备份按钮）已失锚，先关掉
   const data = state.browse.data;
   if (!data) return;
   const s = data.stats || {};
@@ -814,7 +834,7 @@ function renderBrowse() {
 
   $$("#browseBody input[type=checkbox]:not(.tri)").forEach(cb => cb.addEventListener("change", () => {
     state.browse.selection[cb.dataset.task] = cb.checked;
-    updateTriState();
+    renderBrowseKeepFocus();   // 重绘：灯（含灰点）随勾选立即出现/消失
   }));
   // 功能性挂载：勾选前二次确认（警告详情只在弹窗展示）
   $$("#browseBody input[type=checkbox][data-functional]").forEach(cb => {
@@ -825,7 +845,7 @@ function renderBrowse() {
                  functionalWarn(cb.dataset.src || ""), () => {
         cb.checked = true;
         state.browse.selection[cb.dataset.task] = true;
-        updateTriState();
+        renderBrowseKeepFocus();
       }, "warn");
     });
   });
@@ -834,6 +854,30 @@ function renderBrowse() {
   bindStatusDots();
   bindHistBtns();
   updateTriState();
+}
+
+// 勾选变化 -> 重绘整棵折叠树（灯即时刷新），并把焦点还回原复选框（键盘连打不丢位）
+function renderBrowseKeepFocus() {
+  const ae = document.activeElement;
+  let task = null, triBlk = null;
+  if (ae && $("#browseBody") && $("#browseBody").contains(ae)) {
+    if (ae.dataset && ae.dataset.task) task = ae.dataset.task;
+    else if (ae.classList && ae.classList.contains("tri")) {
+      triBlk = ae.closest("[data-cname]") || ae.closest("[data-stack]");
+    }
+  }
+  renderBrowse();
+  if (task != null) {
+    const again = $$("#browseBody input[type=checkbox][data-task]").find(i => i.dataset.task === task);
+    if (again) again.focus();
+  } else if (triBlk) {
+    const attr = triBlk.hasAttribute("data-cname") ? "data-cname" : "data-stack";
+    const val = triBlk.getAttribute(attr);
+    const blk = $$("#browseBody .container-block, #browseBody .stack-section")
+      .find(b => b.getAttribute(attr) === val);
+    const tri = blk && blk.querySelector("input.tri");
+    if (tri) tri.focus();
+  }
 }
 
 let _confirmCb = null;
@@ -1806,6 +1850,7 @@ async function renderPlan() {
   const el = $("#lastRunCard");
   if (!el) return;
   delete el.dataset.runSig;   // 回到记录态：清签名，下次执行从头渲染
+  renderLastManual();         // 单组/单任务手动执行卡：独立显示在完整报告上方
   const rec = state.plan && state.plan.last_run;
   if (!rec) {
     el.innerHTML = `<div class="dest-col-title">${esc(t("plan.last"))}</div>
@@ -1825,6 +1870,24 @@ async function renderPlan() {
     + (rec.canceled && rec.not_run > 0
       ? " · " + esc(t("plan.not_run").replace("{n}", rec.not_run)) : "");
   el.innerHTML = `<div class="dest-col-title">${esc(t("plan.last"))} · ${esc(rec.at)} · ${esc(sum)} · ${esc(t("plan.duration").replace("{s}", fmtDur(rec.duration_s)))}${prunedNote}</div>
+    <div class="run-list">${lines || `<div class="empty-hint">${esc(t("plan.none"))}</div>`}</div>`;
+}
+
+// 单组/单任务手动执行记录（plan.last_manual）：显示在完整报告上方，
+// 与 last_run（完整手动/计划报告）互不覆盖
+function renderLastManual() {
+  const mEl = $("#lastManualCard");
+  if (!mEl) return;
+  const m = state.plan && state.plan.last_manual;
+  if (!m) { mEl.hidden = true; mEl.innerHTML = ""; return; }
+  mEl.hidden = false;
+  const sum = t("plan.summary")
+    .replace("{a}", m.ok).replace("{b}", m.fail).replace("{c}", m.skip);
+  const note = (m.canceled ? " · " + esc(t("plan.canceled")) : "")
+    + (m.canceled && m.not_run > 0
+      ? " · " + esc(t("plan.not_run").replace("{n}", m.not_run)) : "");
+  const lines = (m.results || []).map(planLineHtml).join("");
+  mEl.innerHTML = `<div class="dest-col-title">${esc(t("plan.last_manual"))}${m.label ? " · " + esc(m.label) : ""} · ${esc(m.at)} · ${esc(sum)} · ${esc(t("plan.duration").replace("{s}", fmtDur(m.duration_s)))}${note}</div>
     <div class="run-list">${lines || `<div class="empty-hint">${esc(t("plan.none"))}</div>`}</div>`;
 }
 
@@ -1854,16 +1917,17 @@ function renderRunProgress(j) {
   const total = j.total || 0, done = j.done || 0;
   // 签名门：进度无变化不重建 DOM —— 否则每500ms重绘会把列表滚动/焦点顶回最上方
   const sg = j.stage ? [j.stage.key, j.stage.bytes_done, j.stage.pct, j.stage.speed_bps].join(",") : "";
-  const sig = [total, done, j.ok, j.fail, j.skip, j.current, (j.results || []).length, sg].join("|");
+  const sig = [total, done, j.ok, j.fail, j.skip, j.current, j.label, (j.results || []).length, sg].join("|");
   if (el.dataset.runSig === sig) return;
   const prevList = el.querySelector(".run-list");
   const keepScroll = prevList ? prevList.scrollTop : 0;
   el.dataset.runSig = sig;
   const elapsed = j.started_at ? (Date.now() - new Date(j.started_at).getTime()) / 1000 : null;
   const elapsedTxt = elapsed != null ? ` · ${fmtDur(elapsed)}` : "";
+  const labelTxt = j.label ? ` · ${esc(j.label)}` : "";   // 单组备份：标题标明是哪一组
   // 终止按钮放在标题行右侧（固定在卡片顶部，不会被不断增长的结果列表往下顶）
   el.innerHTML = `<div class="run-head">`
-    + `<div class="dest-col-title">${esc(t("plan.running"))} · ${done}/${total}${elapsedTxt}`
+    + `<div class="dest-col-title">${esc(t("plan.running"))} · ${done}/${total}${elapsedTxt}${labelTxt}`
     + ` · ${j.ok || 0}✓ ${j.fail || 0}✗ ${j.skip || 0}○</div>`
     + `<button class="btn small danger" id="runStop">${esc(t("plan.stop"))}</button></div>`
     + `<div class="run-bar"><div class="run-bar-fill" style="width:${total ? Math.round(done * 100 / total) : 0}%"></div></div>`
@@ -1912,11 +1976,25 @@ function pollRun() {
       btn.textContent = t("plan.run");
       if (j.status === "done" || j.status === "canceled") {
         state.plan = state.plan || {};
-        state.plan.last_run = j.last_run || { at: j.started_at, ok: j.ok, fail: j.fail,
-                                              skip: j.skip, duration_s: j.duration_s, results: j.results };
+        // 逐任务账本镜像：本批结果先覆盖，再用旧 last_run 只补缺（与服务端 set_plan_last_run 同构）
+        mergeTaskStatus(j.results);
+        mergeTaskStatus((state.plan.last_run && state.plan.last_run.results) || [], { fillOnly: true });
+        // 仅全量执行更新“上次执行”记录；范围/单组备份不冒充全量报告
+        if (!j.node_id && !j.tasks) {
+          state.plan.last_run = j.last_run || { at: j.started_at, ok: j.ok, fail: j.fail,
+                                                skip: j.skip, duration_s: j.duration_s, results: j.results };
+        } else {
+          // 单组/单任务：结果进“上次手动执行”卡，完整报告原样保留
+          state.plan.last_manual = j.last_run || { at: j.started_at, ok: j.ok, fail: j.fail,
+                                                   skip: j.skip, duration_s: j.duration_s,
+                                                   results: j.results, label: j.label };
+        }
         renderPlan();
         renderSourceBar();
-        if (state.browse.data) loadStatus(state.browse.data);
+        if (state.browse.data) {
+          loadStatus(state.browse.data);
+          if (state.view === "browse") renderBrowse();   // 灯要立即变色（含容器页发起的单组备份）
+        }
         if (j.status === "canceled") {
           toast(t("plan.canceled"), "ok");
         } else {
@@ -1941,16 +2019,40 @@ async function startBackupJob() {
   pollRun();
 }
 
-// ---------- 备份状态（真数据：plan.last_run.results；无计划时 next 恒空） ----------
+// ---------- 备份状态（真数据：每任务账本 plan.task_status + last_run 兜底；无计划时 next 恒空） ----------
 function fmtLast(iso) {
   // "2026-11-26T18:35:55+08:00" -> "2026-11-26 18:35:55"
   return iso ? String(iso).replace("T", " ").replace(/([+-]\d{2}:\d{2}|Z)$/, "") : null;
 }
+// 每任务账本写入（与服务端 store.record_task_status 同构）：
+// 本批结果覆盖旧值；fillOnly=true 只补缺失（用于把旧 last_run 的历史状态保进账本，不回退新值）
+function mergeTaskStatus(results, { fillOnly = false } = {}) {
+  const plan = state.plan = state.plan || {};
+  const ts = plan.task_status = plan.task_status || {};
+  (results || []).forEach(r => {
+    if (!r || !r.task || !r.node) return;
+    const bucket = ts[r.node] = ts[r.node] || {};
+    if (fillOnly && bucket[r.task]) return;
+    bucket[r.task] = { status: r.status, at: r.at || null,
+                       error: r.error, code: r.code,
+                       up_to_date: r.up_to_date, note: r.note };
+  });
+}
 function loadStatus(data) {
-  const lr = (state.plan && state.plan.last_run) || null;
+  const plan = state.plan || {};
+  const lr = plan.last_run || null;
+  const nodeName = (data.node && data.node.name) || "";
   const byTask = {};
-  ((lr && lr.results) || []).forEach(r => { byTask[r.task] = r; });
-  state.status = {};   // 每次按最新执行记录重算，杜绝陈旧占位
+  // 基底：上次全量执行记录（升级前尚无账本的历史兜底；跨源同名任务不串）
+  ((lr && lr.results) || []).forEach(r => {
+    if (!r || !r.task) return;
+    if (nodeName && r.node && r.node !== nodeName) return;
+    byTask[r.task] = r;
+  });
+  // 覆盖：每任务状态账本 —— 任何一次执行结束即写入，直到该任务下次执行才被覆盖
+  const ts = ((plan.task_status || {})[nodeName]) || {};
+  Object.keys(ts).forEach(k => { byTask[k] = { ...ts[k], task: k }; });
+  state.status = {};   // 每次按最新账本重算，杜绝陈旧占位
   const add = (task) => {
     const rec = byTask[task];
     if (!rec) return;                       // 从未执行 -> 无状态、无灯
@@ -1959,7 +2061,7 @@ function loadStatus(data) {
       || (rec.status === "skip" && (rec.error || "").indexOf("远端存档仍在") !== -1);
     state.status[task] = {
       status: healthy ? "ok" : rec.status,   // 健康跳过 = 正常（绿灯）
-      last: fmtLast(lr.at),
+      last: fmtLast(rec.at || (lr && lr.at)),
       next: null,                           // 无计划（M4 接入后由 plan.schedule 推导）
       error: rec.error || rec.note || null,
     };
@@ -2099,17 +2201,25 @@ function rollupFor(kind, key) {
 }
 function dotRollup(kind, key) {
   const info = rollupFor(kind, key);
-  if (!info) return "";
+  if (!info) {
+    // 启用（全勾/虚勾）但从未执行 -> 默认灰点（红绿灯的“默认态”，点开即可手动备份）
+    const items = kind === "stack" ? stackTaskList(key)
+      : containerTasks((state.browse.data.containers || []).find(c => c.name === key) || null);
+    if (triFromItems(items) === "none") return "";
+    return `<span class="status-dot idle" data-${kind}="${esc(key)}" role="button"></span>`;
+  }
   return `<span class="status-dot ${info.status}" data-${kind}="${esc(key)}" role="button"></span>`;
 }
+const IDLE_INFO = { status: "idle", last: null, next: null, error: null };
 function infoForDot(dot) {
   if (dot.dataset.leaf) {
     const st = state.status[dot.dataset.leaf];
     if (!st) return null;
     return { status: st.status, last: st.last, next: st.next, error: st.error || null };
   }
-  if (dot.dataset.container) return rollupFor("container", dot.dataset.container);
-  if (dot.dataset.stack) return rollupFor("stack", dot.dataset.stack);
+  // 灰点（启用未执行）：rollupFor 返回 null -> 用 idle 信息，弹层照常显示并带备份按钮
+  if (dot.dataset.container) return rollupFor("container", dot.dataset.container) || IDLE_INFO;
+  if (dot.dataset.stack) return rollupFor("stack", dot.dataset.stack) || IDLE_INFO;
   return null;
 }
 function hideStatusPop() { const p = $("#statusPop"); if (p) p.hidden = true; }
@@ -2117,16 +2227,44 @@ function showStatusPop(dot) {
   const info = infoForDot(dot);
   const pop = $("#statusPop");
   if (!info || !pop) return;
+  // 备份按钮标签按屏宽选（与历史按钮同策略：CSS display 交换在移动端不可靠）
+  const narrow = (typeof matchMedia === "function") && matchMedia("(max-width: 720px)").matches;
+  const bkLabel = esc(narrow ? t("st.bk_short") : t("st.bk"));
   pop.innerHTML = `
-    <div class="sp-row"><span class="status-dot ${info.status}"></span><b>${esc(t("st." + info.status))}</b></div>
+    <div class="sp-row sp-head">
+      <span class="status-dot ${info.status}"></span><b>${esc(t("st." + info.status))}</b>
+      <button type="button" class="btn small sp-bk">${bkLabel}</button>
+    </div>
     <div class="sp-row"><span class="sp-k">${esc(t("st.k_last"))}</span><span>${esc(info.last || t("st.none"))}</span></div>
     <div class="sp-row"><span class="sp-k">${esc(t("st.k_next"))}</span><span>${esc(info.next || scheduledNextText())}</span></div>
     ${info.error ? `<div class="sp-row${info.status === "fail" ? " sp-err" : ""}">${esc(info.error)}</div>` : ""}`;
   pop.hidden = false;
+  const bk = pop.querySelector(".sp-bk");
+  if (bk) bk.addEventListener("click", ev => { ev.stopPropagation(); startScopedBackup(dot); });
   const r = dot.getBoundingClientRect();
   const w = pop.offsetWidth, h = pop.offsetHeight;
   pop.style.left = Math.max(8, Math.min(r.left - w / 2, window.innerWidth - w - 8)) + "px";
   pop.style.top = (r.bottom + 8 + h > window.innerHeight ? r.top - h - 8 : r.bottom + 8) + "px";
+}
+// 单组/单容器/单任务手动备份：只跑该灯范围内的已启用任务（结构化日志 + 按模式通知）
+async function startScopedBackup(dot) {
+  const kind = dot.dataset.leaf ? "leaf" : (dot.dataset.container ? "container" : "stack");
+  const key = dot.dataset.leaf || dot.dataset.container || dot.dataset.stack;
+  if (!state.browse.nodeId || !key) return;
+  const items = kind === "leaf" ? [{ task: key }] : selectedItemsOf(kind, key);
+  const tasks = items.map(i => i.task);
+  if (!tasks.length) { toast(t("st.bk_none"), "err"); return; }
+  hideStatusPop();
+  let res;
+  try {
+    // 带上浏览时选中的端点：看到哪跑哪（多端点 Portainer 不再错位）
+    res = await postJSON("/api/backup/start",
+      { node_id: state.browse.nodeId, tasks, label: key, endpoint_id: state.browse.endpointId });
+  } catch (e) { toast(e.message, "err"); return; }
+  if (!res.started) { toast(t("st.bk_busy"), "err"); return; }
+  toast(t("st.bk_started").replace("{t}", key), "ok");
+  renderRunProgress(res.job);
+  pollRun();
 }
 function bindStatusDots() {
   const pop = $("#statusPop");

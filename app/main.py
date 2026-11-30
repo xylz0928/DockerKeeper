@@ -112,6 +112,9 @@ def _build_node(body: dict, existing: dict | None = None) -> dict:
             p["api_url"] = str(incoming["api_url"]).strip()
         if "skip_tls" in incoming:
             p["skip_tls"] = bool(incoming["skip_tls"])
+        if "endpoint_id" in incoming:   # 节点默认端点（多端点时全量/无上下文运行的目标）
+            epv = incoming.get("endpoint_id")
+            p["endpoint_id"] = int(epv) if epv not in (None, "") else None
         if not p.get("api_url"):
             raise ValueError("portainer.api_url 必填")
         node["portainer"] = p
@@ -359,6 +362,8 @@ async def api_node_browse(request: Request):
     result = discovery.analyze(data["containers"], data["volumes"], include_stopped)
     result["node"] = {"id": node["id"], "name": node["name"], "type": node["type"]}
     if node["type"] == "portainer":
+        # 前端端点胶囊默认选“节点默认端点”，与运行侧同一口径
+        result["node"]["endpoint_id"] = (node.get("portainer") or {}).get("endpoint_id")
         try:
             result["endpoints"] = await access.endpoints()
             result["stacks_api"] = await access.stacks()
@@ -476,8 +481,16 @@ async def api_backup_start(request: Request):
         body = await request.json()
     except Exception:
         body = {}   # 容忍空/非 JSON 请求体（前端始终发 {}，这里兜底脚本化调用）
+    # 单组/单容器手动备份：压空白+限长后透传（进结构化日志与通知报告）
+    label = " ".join(str(body.get("label") or "").split())[:80] or None
+    # Portainer 多端点：带上浏览时选中的端点，保证“看到哪跑哪”
+    try:
+        ep = int(body.get("endpoint_id")) if body.get("endpoint_id") not in (None, "") else None
+    except (TypeError, ValueError):
+        ep = None
     job, started = backup_mod.start_job(store, secrets_store, DATA_DIR,
-                                        node_id=body.get("node_id"), tasks=body.get("tasks"))
+                                        node_id=body.get("node_id"), tasks=body.get("tasks"),
+                                        label=label, endpoint_id=ep)
     return {"started": started, "job": backup_mod.get_progress()}
 
 

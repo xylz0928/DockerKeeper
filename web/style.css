@@ -556,6 +556,8 @@ input.tri:indeterminate {
 .status-dot.partial { background: var(--warn-color-high); box-shadow: 0 0 6px color-mix(in srgb, var(--warn-color-high) 65%, transparent); }
 .status-dot.skip { background: var(--warn-color-high); box-shadow: 0 0 6px color-mix(in srgb, var(--warn-color-high) 65%, transparent); opacity: .8; }
 .status-dot.fail { background: var(--error-color-high); box-shadow: 0 0 6px color-mix(in srgb, var(--error-color-high) 65%, transparent); }
+/* 启用（全勾/虚勾）但从未执行 -> 默认灰点：红绿灯的“默认态”，点开即可手动备份 */
+.status-dot.idle { background: var(--text-color-low); opacity: .7; }
 .mount-task .status-dot { margin-left: 7px; }
 .status-pop {
   position: fixed; z-index: 70; min-width: 230px; max-width: 320px;
@@ -566,6 +568,8 @@ input.tri:indeterminate {
 .sp-row .status-dot { margin-left: 0; cursor: default; }
 .sp-k { color: var(--text-color-low); flex: none; min-width: 32px; }
 .sp-err { color: var(--error-color-high); font-weight: 700; margin-top: 5px; }
+/* 弹层右上角：单组/单容器手动备份按钮（移动端短标签“备份”） */
+.sp-bk { margin-left: auto; flex: none; padding: 3px 10px; font-size: 11.5px; }
 
 /* ---------- 目的地探测结果 / 提示 ---------- */
 .probe-result {

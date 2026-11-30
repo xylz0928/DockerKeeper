@@ -374,6 +374,8 @@ class PortainerAccess:
             verify=not cfg.get("skip_tls"),
             timeout=httpx.Timeout(30.0),
         )
+        # 节点级默认端点（多端点 Portainer）：运行未显式指定时用它，而非盲取第一个
+        self.endpoint_id = cfg.get("endpoint_id") or None
 
     async def _get(self, path: str, params: dict | None = None):
         try:
@@ -402,6 +404,18 @@ class PortainerAccess:
         eps = await self._get("/api/endpoints")
         return [{"id": e.get("Id"), "name": e.get("Name"), "url": e.get("URL")} for e in eps]
 
+    async def _ep(self, endpoint_id=None) -> str:
+        """解析本次应打的 endpoint 基址：显式参数 > 节点默认 > 第一个端点；
+        校验存在性，避免“浏览看 A、运行打 B”的错位静默发生"""
+        eps = await self.endpoints()
+        if not eps:
+            raise AccessError("config", "该 Portainer 没有可用 endpoint")
+        ep = endpoint_id or self.endpoint_id or eps[0]["id"]
+        ids = {e.get("id") for e in eps}
+        if ep not in ids:
+            raise AccessError("config", f"Portainer 端点不存在或已删除: {ep}")
+        return f"/api/endpoints/{ep}/docker"
+
     async def stack_file(self, stack_id) -> str:
         d = await self._get(f"/api/stacks/{stack_id}/file")
         return d.get("StackFileContent") or ""
@@ -414,12 +428,7 @@ class PortainerAccess:
         ]
 
     async def fetch(self, endpoint_id=None) -> dict:
-        eps = await self.endpoints()
-        if not eps:
-            raise AccessError("config", "该 Portainer 没有可用 endpoint")
-        if endpoint_id is None:
-            endpoint_id = eps[0]["id"]
-        base = f"/api/endpoints/{endpoint_id}/docker"
+        base = await self._ep(endpoint_id)
         summaries = await self._get(f"{base}/containers/json", {"all": "true"})
         sem = asyncio.Semaphore(10)
 
@@ -436,10 +445,7 @@ class PortainerAccess:
     async def archive_to_file(self, container: str, path: str, dest_file: str) -> int:
         """经 Portainer endpoint 代理调 Docker Archive API（tar 流 -> 本地文件）"""
         from urllib.parse import quote
-        eps = await self.endpoints()
-        if not eps:
-            raise AccessError("config", "该 Portainer 没有可用 endpoint")
-        base = f"/api/endpoints/{eps[0]['id']}/docker"
+        base = await self._ep()
         q = quote(container, safe="")
         try:
             async with self.client.stream("GET", f"{base}/containers/{q}/archive", params={"path": path}) as r:
@@ -475,10 +481,7 @@ class PortainerAccess:
     async def archive_chunks(self, container: str, path: str):
         """Archive API 流式版（经 Portainer endpoint 代理）：yield tar 字节"""
         from urllib.parse import quote
-        eps = await self.endpoints()
-        if not eps:
-            raise AccessError("config", "该 Portainer 没有可用 endpoint")
-        base = f"/api/endpoints/{eps[0]['id']}/docker"
+        base = await self._ep()
         q = quote(container, safe="")
         try:
             async with self.client.stream("GET", f"{base}/containers/{q}/archive", params={"path": path}) as r:
@@ -493,10 +496,7 @@ class PortainerAccess:
     async def exec_capture(self, container: str, cmd: list, on_bytes=None):
         """容器内执行（经 Portainer endpoint 代理），返回 (rc, stdout, stderr)"""
         from urllib.parse import quote
-        eps = await self.endpoints()
-        if not eps:
-            raise AccessError("config", "该 Portainer 没有可用 endpoint")
-        base = f"/api/endpoints/{eps[0]['id']}/docker"
+        base = await self._ep()
         q = quote(container, safe="")
         r = await self.client.post(f"{base}/containers/{q}/exec",
                                    json={"AttachStdout": True, "AttachStderr": True, "Cmd": cmd})

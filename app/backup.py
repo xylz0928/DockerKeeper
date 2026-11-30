@@ -70,7 +70,8 @@ _JOB: dict | None = None   # 单并发手动任务
 
 # ----------------------------- 后台任务与进度 -----------------------------
 def start_job(store, secrets, data_dir: str, node_id: str | None = None,
-              tasks: list | None = None, source: str = "手动") -> tuple[dict, bool]:
+              tasks: list | None = None, source: str = "手动",
+              label: str | None = None, endpoint_id: int | None = None) -> tuple[dict, bool]:
     global _JOB
     if _JOB and _JOB.get("status") == "running":
         return _JOB, False
@@ -79,14 +80,14 @@ def start_job(store, secrets, data_dir: str, node_id: str | None = None,
         "status": "running",
         "started_at": datetime.now().astimezone().isoformat(timespec="seconds"),
         "total": 0, "current": None, "results": [],
-        "node_id": node_id, "tasks": tasks,
+        "node_id": node_id, "tasks": tasks, "label": label, "endpoint_id": endpoint_id,
     }
 
     async def _runner():
         try:
             rec = await run_backup(store, secrets, data_dir,
                                    node_id=node_id, tasks=tasks, job=_JOB,
-                                   source=source)
+                                   source=source, label=label, endpoint_id=endpoint_id)
             st = "canceled" if rec.get("canceled") else "done"
             _JOB.update(status=st, current=None,
                         duration_s=rec["duration_s"], last_run=rec)
@@ -397,6 +398,7 @@ async def _update_dump_mirror(access, node: dict, info: dict, mirror_file: str,
     st = _Stage("dump", total=prev_size, est=True)
     if node.get("type") == "ssh":
         q = shlex.quote
+        dc = (getattr(access, "docker_cmd", None) or "docker").strip() or "docker"
         if eng in ("mysql", "mariadb"):
             # 官方镜像 MYSQL_RANDOM_ROOT_PASSWORD：随机 root 密只在启动日志里 —— 取回注入，
             # 保证 root 执行（RELOAD 权限）；取不到则注入空值，脚本自动回退原链（应用账号兜底）
@@ -404,6 +406,8 @@ async def _update_dump_mirror(access, node: dict, info: dict, mirror_file: str,
                       f'docker exec {q(ctr)} env MYSQL_ROOT_PASSWORD="$PW" sh -c {q(sh_cmd)}')
         else:
             remote = f"docker exec {q(ctr)} sh -c {q(sh_cmd)}"
+        # 远端非交互 PATH 常没有 docker（群晖只在 /var/packages/... 下）-> 按节点 docker_cmd 展开
+        remote = remote.replace("docker ", dc + " ")
         out = await asyncio.to_thread(_ssh_exec_fb, access, node, remote, 600,
                                      on_bytes=st.update)
     else:
@@ -438,6 +442,9 @@ async def _update_compose_mirror(access, node: dict, stack: str, mirror_file: st
             "rm -f \"$T\"; done; fi; "
             "cat \"$F\""
         )
+        # 远端非交互 PATH 常没有 docker（群晖只在 /var/packages/... 下）-> 按节点 docker_cmd 展开
+        dc = (getattr(access, "docker_cmd", None) or "docker").strip() or "docker"
+        script = script.replace("docker ", dc + " ")
         content = await asyncio.to_thread(_ssh_exec_fb, access, node, script, 60)
     elif hasattr(access, "stack_compose"):
         content = await access.stack_compose(stack)
@@ -1070,7 +1077,8 @@ def _sanitize(task: str) -> str:
 # ----------------------------- 主流程 -----------------------------
 async def run_backup(store, secrets, data_dir: str, node_id: str | None = None,
                      tasks: list | None = None, job: dict | None = None,
-                     source: str = "手动") -> dict:
+                     source: str = "手动", label: str | None = None,
+                     endpoint_id: int | None = None) -> dict:
     t0 = time.time()
     dest = store.get_destination()
     if not dest:
@@ -1088,11 +1096,27 @@ async def run_backup(store, secrets, data_dir: str, node_id: str | None = None,
     else:
         _n = store.get_node(node_id) if node_id else None
         _nn, _nt = (_n or {}).get("name") or node_id or "?", len(tasks or [])
-        logs.log("info", "backup", f"执行开始（范围·{_nn} {_nt}个任务·{source}）",
-                 code=f"run_start_scoped_{_sch}", args={"node": _nn, "n": _nt})
+        if label:
+            logs.log("info", "backup", f"执行开始（单组·{label} · {_nn} {_nt}个任务·{source}）",
+                     code=f"run_start_group_{_sch}",
+                     args={"group": label, "node": _nn, "n": _nt})
+        else:
+            logs.log("info", "backup", f"执行开始（范围·{_nn} {_nt}个任务·{source}）",
+                     code=f"run_start_scoped_{_sch}", args={"node": _nn, "n": _nt})
 
     nodes = [store.get_node(node_id)] if node_id else store.list_nodes()
     results = []
+
+    def _emit(res: dict, node_name: str) -> None:
+        # 任务一结束立即记账（不等整轮）：状态绑定在任务上，中止/崩溃也保留已完成项
+        res.setdefault("at", datetime.now().astimezone().isoformat(timespec="seconds"))
+        res.setdefault("node", node_name)
+        results.append(res)
+        try:
+            store.record_task_status(node_name, res)
+        except Exception:
+            pass   # 状态账本写失败绝不影响备份业务
+
     ship_state = _ship_state()
     total = 0
     if job is not None:
@@ -1123,14 +1147,18 @@ async def run_backup(store, secrets, data_dir: str, node_id: str | None = None,
         try:
             access = make_access(node, secrets, data_dir)
         except AccessError as e:
-            results.extend({"task": t, "status": "fail", "node": node["name"],
-                            "error": f"[{e.kind}] {e}"} for t in sorted(sel))
+            for t in sorted(sel):
+                _emit({"task": t, "status": "fail", "error": f"[{e.kind}] {e}"}, node["name"])
             continue
+        # Portainer 多端点：运行用“本次浏览选中的端点”，否则节点默认，最后才落到第一个端点
+        # （否则浏览看 A 端点、跑却打到 B 端点，任务全部 no_source）
+        if endpoint_id is not None and hasattr(access, "endpoint_id"):
+            access.endpoint_id = endpoint_id
         try:
             data = await access.fetch()
         except AccessError as e:
-            results.extend({"task": t, "status": "fail", "node": node["name"],
-                            "error": f"[{e.kind}] {e}"} for t in sorted(sel))
+            for t in sorted(sel):
+                _emit({"task": t, "status": "fail", "error": f"[{e.kind}] {e}"}, node["name"])
             continue
         an = discovery.analyze(data["containers"], data["volumes"], include_stopped=False)
         task_map = {}
@@ -1174,23 +1202,23 @@ async def run_backup(store, secrets, data_dir: str, node_id: str | None = None,
                         _r.setdefault("type", _dt)
             info = task_map.get(task)
             if info is None:
-                results.append({"task": task, "status": "skip",
-                                "error": "不在当前源数据中（容器已停止或已删除）", "code": "no_source"})
+                _emit({"task": task, "status": "skip",
+                       "error": "不在当前源数据中（容器已停止或已删除）", "code": "no_source"}, node["name"])
                 continue
             if info["type"] == "orphan":
-                results.append({"task": task, "status": "skip",
-                                "error": "孤儿卷备份下一轮接入", "code": "orphan_next"})
+                _emit({"task": task, "status": "skip",
+                       "error": "孤儿卷备份下一轮接入", "code": "orphan_next"}, node["name"])
                 continue
             if info["type"] == "dump" and info.get("engine") not in ("mysql", "mariadb", "postgres"):
-                results.append({"task": task, "status": "skip",
-                                "error": f"{info.get('engine') or '未知'} 引擎的 dump 下一轮接入"
-                                         "（当前支持 mysql / mariadb / postgres）",
-                                "code": "dump_next",
-                                "args": {"engine": info.get("engine") or "?"}})
+                _emit({"task": task, "status": "skip",
+                       "error": f"{info.get('engine') or '未知'} 引擎的 dump 下一轮接入"
+                                "（当前支持 mysql / mariadb / postgres）",
+                       "code": "dump_next",
+                       "args": {"engine": info.get("engine") or "?"}}, node["name"])
                 continue
             if info["type"] == "compose" and node.get("type") == "socket":
-                results.append({"task": task, "status": "skip",
-                                "error": "socket 源无法读取宿主 compose 文件（改用 Portainer 或 SSH 源）"})
+                _emit({"task": task, "status": "skip",
+                       "error": "socket 源无法读取宿主 compose 文件（改用 Portainer 或 SSH 源）"}, node["name"])
                 continue
             owner = info.get("owner") or "misc"
             is_dump = info["type"] == "dump"
@@ -1241,8 +1269,8 @@ async def run_backup(store, secrets, data_dir: str, node_id: str | None = None,
                         intact = sz is not None   # 旧格式记录无大小：退回存在性判断
                     if intact:
                         # 健康态：镜像最新 + 远端存档完整 -> 视为正常（绿）
-                        results.append({"task": task, "status": "skip", "up_to_date": True,
-                                        "error": "mirror 无变化，远端存档仍在（跳过）", "code": "uptodate"})
+                        _emit({"task": task, "status": "skip", "up_to_date": True,
+                               "error": "mirror 无变化，远端存档仍在（跳过）", "code": "uptodate"}, node["name"])
                         continue
                     note = "mirror 无变化，但远端存档缺失或与发运记录不符（中断/损坏），已补传"
 
@@ -1262,12 +1290,12 @@ async def run_backup(store, secrets, data_dir: str, node_id: str | None = None,
                 _sz = _archive_size(plan, secrets, data_dir, node["name"], owner, fname=fname)
                 ship_state[sig_key] = {"sig": sig, "fname": fname, "size": _sz}
                 _ship_state_save(ship_state)
-                results.append({"task": task, "status": "ok", "plane": "archive", "file": fname,
-                                **({"note": note, "code": "repaired"} if note else {})})
+                _emit({"task": task, "status": "ok", "plane": "archive", "file": fname,
+                       **({"note": note, "code": "repaired"} if note else {})}, node["name"])
             except AccessError as e:
-                results.append({"task": task, "status": "fail", "error": f"[{e.kind}] {e}"})
+                _emit({"task": task, "status": "fail", "error": f"[{e.kind}] {e}"}, node["name"])
             except Exception as e:
-                results.append({"task": task, "status": "fail", "error": str(e)[:300]})
+                _emit({"task": task, "status": "fail", "error": str(e)[:300]}, node["name"])
 
         # 本节点结果统一标注：来源节点 + 任务类型
         for r in results[_n0:]:
@@ -1312,6 +1340,8 @@ async def run_backup(store, secrets, data_dir: str, node_id: str | None = None,
         "mirror_pruned": mirror_pruned,
         "results": results,
     }
+    if label:
+        rec["label"] = label   # 单组备份：通知/报告里标明是哪一组
     # 结构化日志：完成摘要 + 逐条失败（写失败静默，绝不影响业务）
     lvl = "error" if fail else ("warn" if rec.get("canceled") else "info")
     _extra = (f" ·清理过期{pruned.get('removed', 0)}个" if pruned.get("removed") else "")
@@ -1328,8 +1358,12 @@ async def run_backup(store, secrets, data_dir: str, node_id: str | None = None,
             logs.log("error", "backup", f'{r.get("task")}: {str(r.get("error") or "")[:160]}')
     if node_id is None and tasks is None:
         store.set_plan_last_run(rec)
-    # 通知：全量完成 / 任何一次手动终止，都应发出（终止需让人知道停了）
-    if (node_id is None and tasks is None) or rec.get("canceled"):
+    else:
+        # 单组/单任务手动执行：记录单独保留（计划页显示在完整报告上方），不覆盖 last_run
+        store.set_plan_last_manual(rec)
+    # 通知：全量完成 / 单组手动备份 / 任何一次手动终止，都应发出（终止需让人知道停了；
+    # 接口直接调用的范围测试不带 label，仍保持“不打扰”）
+    if (node_id is None and tasks is None) or rec.get("canceled") or label:
         try:
             from . import notify as notify_mod
             notify_mod.send_run(store, secrets, rec)

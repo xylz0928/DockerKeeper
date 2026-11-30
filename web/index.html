@@ -116,6 +116,8 @@
               <input id="f_apiurl" data-i18n-ph="form.api_url.ph" autocomplete="off"></label>
             <label class="field"><span data-i18n="form.api_key">API Key（留空保持不变）</span>
               <input id="f_apikey" type="password" autocomplete="new-password"></label>
+            <label class="field"><span data-i18n="form.endpoint">默认端点</span>
+              <select id="f_endpoint"></select></label>
             <label class="check"><input type="checkbox" id="f_skiptables"><span data-i18n="form.skip_tls">跳过自签证书校验</span></label>
           </div>
         </div>
@@ -334,6 +336,7 @@
       </div>
       <div class="empty-hint" data-i18n="plan.sch.hint">频率范围每15分钟～每月；执行按 crond 表达式；保留默认90天，0 = 关闭过期清理</div>
     </div>
+    <div class="card" id="lastManualCard" hidden></div>
     <div class="card" id="lastRunCard"></div>
     <div class="card">
       <div class="empty-hint" data-i18n="plan.plane_hint">ssh 源走 rsync 增量 → mirror；portainer/socket 源走 tar 全量 → archive</div>
