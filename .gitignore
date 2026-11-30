@@ -4,5 +4,7 @@ __pycache__/
 *.pyc
 .env
 local.env
+# 群晖部署 compose：含 SMTP/钉钉等私密值，只留本地与 NAS，不入库
+docker-compose.synology.yml
 .DS_Store
 *.log
